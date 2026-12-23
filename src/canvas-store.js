@@ -1,0 +1,291 @@
+// 统一分片画布存储底座（工厂函数，无 Electron 依赖，支持测试目录隔离与原子写盘）。
+// 目录布局：
+//   <baseDir>/index.json         全量画布轻量元数据索引（board / image / window）
+//   <baseDir>/items/<id>.json    单画布完整矢量对象数组
+//   <baseDir>/thumbs/<id>.png    单画布自动预览缩略图
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const crypto = require('crypto');
+
+const INDEX_VERSION = 1;
+
+function p2(n) {
+  return String(n).padStart(2, '0');
+}
+
+function defaultBoardTitle(ts = Date.now()) {
+  const d = new Date(ts);
+  return `白板 ${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
+function generateBoardId() {
+  return `board_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function windowIdOf(storeKey) {
+  const hash = crypto.createHash('sha1').update(String(storeKey || '')).digest('hex').slice(0, 12);
+  return `win_${hash}`;
+}
+
+// 过滤掉临时放大镜快照（loupe 为会话级大截图，不落盘）。
+function filterPersistable(items) {
+  if (!Array.isArray(items)) return [];
+  return items.filter((it) => it && it.type !== 'loupe');
+}
+
+// 从便签文字中提取检索用摘要（最多 160 字）。
+function extractTextPreview(items) {
+  const parts = [];
+  for (const it of filterPersistable(items)) {
+    if (it.type === 'note' && typeof it.text === 'string') {
+      const cleaned = it.text.replace(/\s+/g, ' ').trim();
+      if (cleaned) parts.push(cleaned);
+    }
+  }
+  return parts.join(' / ').slice(0, 160);
+}
+
+// 原子写入文件：先写同目录临时文件再 rename 替换，防止半写损坏。
+function writeFileAtomic(filePath, content) {
+  const dir = path.dirname(filePath);
+  fs.mkdirSync(dir, { recursive: true });
+  const tmp = `${filePath}.tmp.${process.pid || 0}.${crypto.randomBytes(3).toString('hex')}`;
+  try {
+    fs.writeFileSync(tmp, content);
+    fs.renameSync(tmp, filePath);
+  } catch (err) {
+    try { fs.unlinkSync(tmp); } catch { /* 清理临时文件失败忽略 */ }
+    throw err;
+  }
+}
+
+function unlinkSafe(filePath) {
+  try { if (fs.existsSync(filePath)) fs.unlinkSync(filePath); } catch { /* 忽略清理错误 */ }
+}
+
+function createCanvasStore({ baseDir } = {}) {
+  if (!baseDir) throw new Error('createCanvasStore requires baseDir');
+  const indexFile = path.join(baseDir, 'index.json');
+  const itemsDir = path.join(baseDir, 'items');
+  const thumbsDir = path.join(baseDir, 'thumbs');
+
+  let indexCache = null;
+
+  function loadIndex() {
+    if (indexCache) return indexCache;
+    try {
+      const parsed = JSON.parse(fs.readFileSync(indexFile, 'utf8'));
+      if (parsed && typeof parsed === 'object' && parsed.canvases && typeof parsed.canvases === 'object') {
+        indexCache = { version: INDEX_VERSION, canvases: parsed.canvases };
+        return indexCache;
+      }
+    } catch { /* 首次启动或损坏时以空索引重建 */ }
+    indexCache = { version: INDEX_VERSION, canvases: {} };
+    return indexCache;
+  }
+
+  function flushIndex() {
+    const idx = loadIndex();
+    writeFileAtomic(indexFile, JSON.stringify(idx, null, 2));
+  }
+
+  function itemFileOf(id) {
+    return path.join(itemsDir, `${id}.json`);
+  }
+
+  function thumbFileOf(id) {
+    return path.join(thumbsDir, `${id}.png`);
+  }
+
+  function deleteCanvas(id) {
+    if (!id) return;
+    const idx = loadIndex();
+    const had = Object.prototype.hasOwnProperty.call(idx.canvases, id);
+    if (had) {
+      delete idx.canvases[id];
+      flushIndex();
+    }
+    unlinkSafe(itemFileOf(id));
+    unlinkSafe(thumbFileOf(id));
+  }
+
+  function getCanvasMeta(id) {
+    const idx = loadIndex();
+    const rec = idx.canvases[id];
+    return rec ? { ...rec } : null;
+  }
+
+  function listCanvases() {
+    const idx = loadIndex();
+    return Object.values(idx.canvases)
+      .map((rec) => ({ ...rec }))
+      .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
+  }
+
+  // 仅返回上次未关闭且确实有内容的悬浮白板，按创建时间顺序恢复。
+  function listPinnedBoards() {
+    const idx = loadIndex();
+    return Object.values(idx.canvases)
+      .filter((rec) => rec && rec.kind === 'board' && rec.status === 'pinned' && (rec.itemCount || 0) > 0)
+      .map((rec) => ({ ...rec }))
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }
+
+  function loadBoardItems(id) {
+    try {
+      const parsed = JSON.parse(fs.readFileSync(itemFileOf(id), 'utf8'));
+      return Array.isArray(parsed) ? parsed : [];
+    } catch {
+      return [];
+    }
+  }
+
+  // 保存独立白板（同时写分片与索引）；若持久化条目为 0，自动清理不污染历史库。
+  function saveBoard(meta, items) {
+    if (!meta || !meta.id) return null;
+    const persistable = filterPersistable(items);
+    if (persistable.length === 0) {
+      deleteCanvas(meta.id);
+      return null;
+    }
+
+    const idx = loadIndex();
+    const prev = idx.canvases[meta.id] || null;
+    const now = Date.now();
+    const record = {
+      id: meta.id,
+      kind: 'board',
+      title: meta.title || (prev && prev.title) || defaultBoardTitle(now),
+      status: meta.status || (prev && prev.status) || 'pinned',
+      createdAt: (prev && prev.createdAt) || meta.createdAt || now,
+      updatedAt: now,
+      bg: '#ffffff',
+      canvasSize: meta.canvasSize ? { ...meta.canvasSize } : (prev && prev.canvasSize ? { ...prev.canvasSize } : { width: 560, height: 400 }),
+      windowBounds: meta.windowBounds ? { ...meta.windowBounds } : (prev && prev.windowBounds ? { ...prev.windowBounds } : null),
+      zoom: Number.isFinite(meta.zoom) ? meta.zoom : (prev && Number.isFinite(prev.zoom) ? prev.zoom : 1),
+      opacity: Number.isFinite(meta.opacity) ? meta.opacity : (prev && Number.isFinite(prev.opacity) ? prev.opacity : 1),
+      alwaysOnTop: typeof meta.alwaysOnTop === 'boolean' ? meta.alwaysOnTop : (prev ? prev.alwaysOnTop !== false : true),
+      clickThrough: typeof meta.clickThrough === 'boolean' ? meta.clickThrough : (prev ? !!prev.clickThrough : false),
+      itemCount: persistable.length,
+      textPreview: extractTextPreview(persistable),
+      thumbFile: meta.thumbFile !== undefined ? meta.thumbFile : (prev ? prev.thumbFile : null),
+      storeKey: null,
+    };
+
+    writeFileAtomic(itemFileOf(meta.id), JSON.stringify(persistable, null, 1));
+    idx.canvases[meta.id] = record;
+    flushIndex();
+    return { ...record };
+  }
+
+  // 仅更新已存档白板的元数据（位置、缩放、置顶、状态等）；未落盘的空板不触发创建索引。
+  function saveBoardMeta(id, patch) {
+    if (!id || !patch) return null;
+    const idx = loadIndex();
+    const prev = idx.canvases[id];
+    if (!prev) return null;
+    const next = {
+      ...prev,
+      ...patch,
+      id: prev.id,
+      kind: prev.kind,
+      bg: '#ffffff',
+      updatedAt: Date.now(),
+    };
+    if (patch.canvasSize) next.canvasSize = { ...patch.canvasSize };
+    if (patch.windowBounds) next.windowBounds = { ...patch.windowBounds };
+    idx.canvases[id] = next;
+    flushIndex();
+    return { ...next };
+  }
+
+  function archiveBoard(id, finalPatch = {}) {
+    return saveBoardMeta(id, { ...finalPatch, status: 'archived', clickThrough: false });
+  }
+
+  function saveThumb(id, pngBuffer) {
+    if (!id || !Buffer.isBuffer(pngBuffer) || pngBuffer.length === 0) return false;
+    const idx = loadIndex();
+    if (!idx.canvases[id]) return false;
+    writeFileAtomic(thumbFileOf(id), pngBuffer);
+    idx.canvases[id].thumbFile = `thumbs/${id}.png`;
+    idx.canvases[id].updatedAt = Date.now();
+    flushIndex();
+    return true;
+  }
+
+  function getThumbPath(id) {
+    const meta = getCanvasMeta(id);
+    if (!meta || !meta.thumbFile) return null;
+    return path.join(baseDir, meta.thumbFile);
+  }
+
+  // 同步既有窗口标注的轻量元数据到统一索引（原完整标注继续保留在 data/annotations.json）。
+  function syncWindowMeta(storeKey, items) {
+    if (!storeKey) return null;
+    const id = windowIdOf(storeKey);
+    const persistable = filterPersistable(items);
+    const idx = loadIndex();
+    if (persistable.length === 0) {
+      if (Object.prototype.hasOwnProperty.call(idx.canvases, id)) {
+        delete idx.canvases[id];
+        flushIndex();
+      }
+      return null;
+    }
+    const prev = idx.canvases[id];
+    const now = Date.now();
+    const sep = String(storeKey).indexOf('|');
+    const title = sep >= 0 ? (String(storeKey).slice(sep + 1) || String(storeKey).slice(0, sep)) : String(storeKey);
+    const record = {
+      id,
+      kind: 'window',
+      title,
+      status: 'pinned',
+      createdAt: (prev && prev.createdAt) || now,
+      updatedAt: now,
+      bg: 'transparent',
+      canvasSize: null,
+      windowBounds: null,
+      zoom: 1,
+      opacity: 1,
+      alwaysOnTop: true,
+      clickThrough: false,
+      itemCount: persistable.length,
+      textPreview: extractTextPreview(persistable),
+      thumbFile: null,
+      storeKey: String(storeKey),
+    };
+    idx.canvases[id] = record;
+    flushIndex();
+    return { ...record };
+  }
+
+  return {
+    baseDir,
+    generateBoardId,
+    defaultBoardTitle,
+    filterPersistable,
+    extractTextPreview,
+    getCanvasMeta,
+    listCanvases,
+    listPinnedBoards,
+    loadBoardItems,
+    saveBoard,
+    saveBoardMeta,
+    archiveBoard,
+    deleteCanvas,
+    saveThumb,
+    getThumbPath,
+    syncWindowMeta,
+  };
+}
+
+module.exports = {
+  createCanvasStore,
+  defaultBoardTitle,
+  generateBoardId,
+  filterPersistable,
+  extractTextPreview,
+};
