@@ -142,20 +142,71 @@ check('zoom=2.5 拖左边微移吸附回 round(canvas*zoom)，右边界严格锚
   assert.strictEqual(r.shiftX, r.canvasSize.width - startCanvas.width);
 });
 
-// 6) 查看态滚轮中心缩放：围绕中心等比缩放，canvasSize 不变
-check('滚轮中心缩放保持窗口中心对齐并遵循边界', () => {
+// 6) 查看态滚轮缩放：默认锚定左上角零跳动，缩小逼近光标时防溜走，传 anchorCenter 时支持中心缩放
+check('滚轮缩放默认锚定左上角不移动 x/y（消除 Windows DWM 1 帧跳动）', () => {
+  const res = geom.computeZoomBounds({
+    bounds: { x: 500, y: 300, width: 560, height: 400 },
+    canvasSize: { width: 560, height: 400 },
+    nextZoom: 1.2,
+    workArea: WA,
+    cursor: { x: 700, y: 450 },
+  });
+  assert.strictEqual(res.zoom, 1.2);
+  assert.strictEqual(res.bounds.x, 500);
+  assert.strictEqual(res.bounds.y, 300);
+  assert.strictEqual(res.bounds.width, 672);
+  assert.strictEqual(res.bounds.height, 480);
+});
+
+check('持续缩小逼近鼠标光标时温柔跟进，防止白板从鼠标底下溜走', () => {
   const res = geom.computeZoomBounds({
     bounds: { x: 500, y: 300, width: 560, height: 400 },
     canvasSize: { width: 560, height: 400 },
     nextZoom: 0.5,
     workArea: WA,
+    cursor: { x: 900, y: 600 }, // 光标在右下区域，缩小到 280x200 时若不动左上角会溜走
   });
-  assert.strictEqual(res.zoom, 0.5);
   assert.strictEqual(res.bounds.width, 280);
   assert.strictEqual(res.bounds.height, 200);
-  // 原中心 (780, 500)，新中心 (640+140=780, 400+100=500)
-  assert.strictEqual(res.bounds.x, 640);
-  assert.strictEqual(res.bounds.y, 400);
+  assert.ok(res.bounds.x + res.bounds.width > 900, 'right edge should still cover cursor');
+  assert.ok(res.bounds.y + res.bounds.height > 600, 'bottom edge should still cover cursor');
+});
+
+check('显式传入锁定 anchorCenter 时连续往返缩放中心零漂移', () => {
+  const canvasSize = { width: 560, height: 400 };
+  const startBounds = { x: 401, y: 201, width: 560, height: 400 };
+  const anchorCenter = { x: startBounds.x + startBounds.width / 2, y: startBounds.y + startBounds.height / 2 };
+  let b = startBounds;
+  let z = 1;
+  for (let i = 0; i < 6; i++) {
+    z *= 1.08;
+    const r = geom.computeZoomBounds({ bounds: b, canvasSize, nextZoom: z, workArea: WA, anchorCenter });
+    b = r.bounds;
+    z = r.zoom;
+  }
+  for (let i = 0; i < 6; i++) {
+    z /= 1.08;
+    const r = geom.computeZoomBounds({ bounds: b, canvasSize, nextZoom: z, workArea: WA, anchorCenter });
+    b = r.bounds;
+    z = r.zoom;
+  }
+  // 回到近似 1.0 时位置应精准回到起点，无累积漂移
+  assert.ok(Math.abs(b.x - startBounds.x) <= 1, `x drifted: ${b.x} vs ${startBounds.x}`);
+  assert.ok(Math.abs(b.y - startBounds.y) <= 1, `y drifted: ${b.y} vs ${startBounds.y}`);
+});
+
+check('靠边白板缩放时不被猛拽回屏内，且始终保留最小可见区', () => {
+  // 白板故意伸出屏幕左边 100px
+  const edgeBounds = { x: -100, y: 200, width: 560, height: 400 };
+  const r = geom.computeZoomBounds({
+    bounds: edgeBounds,
+    canvasSize: { width: 560, height: 400 },
+    nextZoom: 1.08,
+    workArea: WA,
+  });
+  // 左上角原地不动（x=-100），绝不强拽回 x=0 造成猛跳
+  assert.strictEqual(r.bounds.x, -100);
+  assert.ok(r.bounds.x + r.bounds.width >= 80, 'must stay partially visible');
 });
 
 console.log(fails === 0 ? `ALL PASS (${n})` : `${fails}/${n} FAILED`);
