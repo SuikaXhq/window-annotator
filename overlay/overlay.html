@@ -4,62 +4,84 @@
 <meta charset="UTF-8">
 <link rel="stylesheet" href="overlay.css">
 </head>
-<body class="view">
-  <svg id="canvas">
-    <g id="scroll-g">
-      <g id="hl-layer"></g>
-      <g id="ink-layer"></g>
-    </g>
-  </svg>
-  <div id="notes"></div>
-  <div id="frame"></div>
-  <div id="eraser-ring"></div><!-- 橡皮擦圆形范围光标 -->
+<body class="view" data-surface="window">
+  <div id="board-surface">
+    <div id="board-stage">
+      <svg id="canvas">
+        <g id="scroll-g">
+          <g id="hl-layer"></g>
+          <g id="ink-layer"></g>
+        </g>
+      </svg>
+      <div id="notes"></div>
+    </div>
+    <div id="frame"></div>
+    <div id="eraser-ring"></div><!-- 橡皮擦圆形范围光标 -->
 
+    <!-- 白板专用交互区：涂鸦态顶部拖动条与八方向拉伸句柄（窗口标注模式下隐藏） -->
+    <div id="board-drag-bar" title="拖动移动白板"></div>
+    <div id="board-resize-handles">
+      <div class="rz rz-n"  data-edge="n"></div>
+      <div class="rz rz-s"  data-edge="s"></div>
+      <div class="rz rz-e"  data-edge="e"></div>
+      <div class="rz rz-w"  data-edge="w"></div>
+      <div class="rz rz-ne" data-edge="ne"></div>
+      <div class="rz rz-nw" data-edge="nw"></div>
+      <div class="rz rz-se" data-edge="se"></div>
+      <div class="rz rz-sw" data-edge="sw"></div>
+    </div>
 
-  <!-- 查看模式下的小入口:悬停可点,进入标注 -->
-  <button id="chip" class="hoverable" title="标注这个窗口 (Ctrl+Alt+A)">✎</button>
+    <!-- 查看模式下的小入口:悬停可点,进入标注 -->
+    <button id="chip" class="hoverable" title="标注这个窗口 (Ctrl+Alt+A)">✎</button>
 
-  <!-- 绑定状态牌:查看模式短暂提示标注到底"跟随滚动中"还是"只钉在窗口上",让跟随不再是黑箱 -->
-  <div id="bind-badge"></div>
+    <!-- 绑定状态牌:查看模式短暂提示标注到底"跟随滚动中"还是"只钉在窗口上",让跟随不再是黑箱 -->
+    <div id="bind-badge"></div>
 
-  <!-- 透明度提示:画笔模式下滚轮调标注透明度时,短暂显示"标注 60%" -->
-  <div id="ink-badge"></div>
+    <!-- 透明度提示:画笔模式下滚轮调标注透明度时,短暂显示"标注 60%" -->
+    <div id="ink-badge"></div>
 
-  <!-- 截图完成提示:点 📷 截完窗口(含标注)后短暂显示"已复制到剪贴板" -->
-  <div id="shot-toast"></div>
+    <!-- 白板查看态缩放/透明度提示胶囊 -->
+    <div id="board-hud"></div>
 
-  <!-- 标注模式工具条 -->
-  <div id="toolbar" class="hoverable">
-    <div id="tool-ink"></div><!-- 滑动的高亮胶囊:在工具间平滑滑动,指示当前工具 -->
-    <span id="app-name"></span>
-    <button id="wheel-mode" title="滚轮作用:透明度 / 缩放 / 切换工具(点击 / 中键 / 右键循环切换)">◧</button>
-    <span class="sep"></span>
-    <button class="tool active" data-tool="pen"    title="画笔">✏️</button>
-    <button class="tool" data-tool="arrow"  title="箭头">↗</button>
-    <button class="tool" data-tool="rect"   title="方框(框住重点)">▭</button>
-    <button class="tool" data-tool="hl"     title="荧光笔(划一道自动拉平)">▆</button>
-    <button class="tool" data-tool="note"   title="手写便签">Aa</button>
-    <button class="tool" data-tool="eraser" title="橡皮(点谁擦谁)"><svg class="ic" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H8"/><path d="m5 11 9 9"/></svg></button>
-    <button class="tool" data-tool="ruler"  title="测量标尺(拖框量物理像素)">📐</button>
-    <button class="tool" data-tool="loupe"  title="放大镜(框一块放大 · 那一刻的快照)"><svg class="ic" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m21 21-4.6-4.6"/><path d="M10.5 7.5v6M7.5 10.5h6"/></svg></button>
-    <span class="sep"></span>
-    <span id="colors"></span>
-    <button id="eyedropper" title="从屏幕上取色(吸管)· 取到的颜色作为画笔色">
-      <svg class="ic" viewBox="0 0 24 24"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4Z"/></svg></button>
-    <span class="sep"></span>
-    <button id="shot"  title="截图当前窗口(含标注),复制到剪贴板 · 右键=框选区域截图">
-      <svg class="ic" viewBox="0 0 24 24"><path d="M4 9a2 2 0 0 1 2-2h1.6l.9-1.5A1 1 0 0 1 9.4 5h5.2a1 1 0 0 1 .9.5L16.4 7H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.8" r="3"/></svg></button>
-    <button id="undo"  title="撤销 (Ctrl+Z)">
-      <svg class="ic" viewBox="0 0 24 24"><path d="M8 5 4 9l4 4"/><path d="M4 9h9a5 5 0 0 1 0 10h-1"/></svg></button>
-    <button id="clear" title="清空本窗口标注">
-      <svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7"/><path d="M6.7 7l.8 11.4a1.4 1.4 0 0 0 1.4 1.3h6.2a1.4 1.4 0 0 0 1.4-1.3L18 7"/></svg></button>
-    <button id="more-toggle" title="更多工具" aria-expanded="false" aria-controls="more-panel">
-      <svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/></svg>
-    </button>
-    <button id="done"  title="完成,回到正常使用 (Esc)">完成</button>
+    <!-- 截图完成提示:点 📷 截完窗口(含标注)后短暂显示"已复制到剪贴板" -->
+    <div id="shot-toast"></div>
+
+    <!-- 标注模式工具条 -->
+    <div id="toolbar" class="hoverable">
+      <div id="tool-ink"></div><!-- 滑动的高亮胶囊:在工具间平滑滑动,指示当前工具 -->
+      <span id="app-name"></span>
+      <button id="wheel-mode" title="滚轮作用:透明度 / 缩放 / 切换工具(点击 / 中键 / 右键循环切换)">◧</button>
+      <span class="sep"></span>
+      <button class="tool active" data-tool="pen"    title="画笔">✏️</button>
+      <button class="tool" data-tool="arrow"  title="箭头">↗</button>
+      <button class="tool" data-tool="rect"   title="方框(框住重点)">▭</button>
+      <button class="tool" data-tool="hl"     title="荧光笔(划一道自动拉平)">▆</button>
+      <button class="tool" data-tool="note"   title="手写便签">Aa</button>
+      <button class="tool" data-tool="eraser" title="橡皮(点谁擦谁)"><svg class="ic" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H8"/><path d="m5 11 9 9"/></svg></button>
+      <button class="tool" data-tool="ruler"  title="测量标尺(拖框量物理像素)">📐</button>
+      <button class="tool" data-tool="loupe"  title="放大镜(框一块放大 · 那一刻的快照)"><svg class="ic" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m21 21-4.6-4.6"/><path d="M10.5 7.5v6M7.5 10.5h6"/></svg></button>
+      <span class="sep"></span>
+      <span id="colors"></span>
+      <button id="eyedropper" title="从屏幕上取色(吸管)· 取到的颜色作为画笔色">
+        <svg class="ic" viewBox="0 0 24 24"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4Z"/></svg></button>
+      <span class="sep"></span>
+      <button id="shot"  title="截图当前窗口(含标注),复制到剪贴板 · 右键=框选区域截图">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M4 9a2 2 0 0 1 2-2h1.6l.9-1.5A1 1 0 0 1 9.4 5h5.2a1 1 0 0 1 .9.5L16.4 7H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.8" r="3"/></svg></button>
+      <button id="undo"  title="撤销 (Ctrl+Z)">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M8 5 4 9l4 4"/><path d="M4 9h9a5 5 0 0 1 0 10h-1"/></svg></button>
+      <button id="clear" title="清空本窗口标注">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7"/><path d="M6.7 7l.8 11.4a1.4 1.4 0 0 0 1.4 1.3h6.2a1.4 1.4 0 0 0 1.4-1.3L18 7"/></svg></button>
+      <button id="more-toggle" title="更多工具" aria-expanded="false" aria-controls="more-panel">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="5" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="12" cy="12" r="1" fill="currentColor" stroke="none"/><circle cx="19" cy="12" r="1" fill="currentColor" stroke="none"/></svg>
+      </button>
+      <button id="done"  title="完成,回到正常使用 (Esc)">完成</button>
+      <button id="board-close" title="关闭并归档到历史 (Ctrl+W)">×</button>
+    </div>
+    <div id="more-panel" class="hoverable" aria-hidden="true"></div>
   </div>
-  <div id="more-panel" class="hoverable" aria-hidden="true"></div>
 
+<script src="export-canvas.js"></script>
+<script src="board-shell.js"></script>
 <script src="overlay.js"></script>
 </body>
 </html>

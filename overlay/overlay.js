@@ -22,11 +22,18 @@ const moreToggle = document.getElementById('more-toggle');
 const morePanel = document.getElementById('more-panel');
 
 let mode = 'view';        // view | draw
+let surfaceKind = 'window'; // 'window'（透明窗口标注）| 'board'（独立纯白悬浮白板）
+let boardZoom = 1;          // 仅 board 模式使用：当前视图缩放倍率
+let boardShell = null;      // 仅 board 模式激活：独立白板外壳控制器
 let tool = 'pen';         // pen | arrow | rect | hl | note | eraser
 let color = 'red';
 let items = [];           // 标注对象:坐标=画下那刻的窗口本地坐标;roff0=落笔所在滚动区当时的位移(跟随基准)
 let undoStack = [];
 let nextId = 1;
+
+// 屏幕视口坐标 -> 逻辑画布坐标（窗口标注恒等；白板模式除以当前 zoom）。
+const toCanvasPt = (x, y) => (surfaceKind === 'board' ? [x / boardZoom, y / boardZoom] : [x, y]);
+const scaleFactorForInput = () => (surfaceKind === 'board' ? boardZoom : 1);
 
 // 多区跟随:主进程每帧发来当前所有可滚动区 [{key, rect{x,y,w,h}, off}](浮层本地 DIP)。
 // 每条标注按"落笔点落在哪块区"归属,渲染时按那块区(缓动后)的位移整体上移;不在任何区就钉在窗口上。
@@ -325,11 +332,14 @@ function makeLoupe(item) {
 function bindLoupe(div, item) {
   div.addEventListener('mousedown', (e) => {
     if (mode !== 'draw' || e.button !== 0) return;
+    if (boardShell && boardShell.isSpaceDragging()) return;
     e.stopPropagation();
     if (tool === 'eraser') { deleteItem(item.id); return; }
-    const sx = e.clientX - item.x, sy = e.clientY - item.y;
+    const startX = e.clientX, startY = e.clientY;
+    const origX = item.x, origY = item.y;
+    const z = scaleFactorForInput();
     let moved = false;
-    const move = (ev) => { moved = true; item.x = ev.clientX - sx; item.y = ev.clientY - sy; div.style.left = item.x + 'px'; div.style.top = item.y + 'px'; bboxCache.delete(item.id); };
+    const move = (ev) => { moved = true; item.x = origX + (ev.clientX - startX) / z; item.y = origY + (ev.clientY - startY) / z; div.style.left = item.x + 'px'; div.style.top = item.y + 'px'; bboxCache.delete(item.id); };
     const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); if (moved) save(); };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
@@ -364,12 +374,45 @@ function removeDom(id) {
 /* ---------- 数据 ---------- */
 
 let saveTimer = null;
+function persistableItems() {
+  return items.filter((it) => it && it.type !== 'loupe');
+}
+function saveNow() {
+  document.body.classList.toggle('has-items', items.length > 0);
+  clearTimeout(saveTimer);
+  if (boardShell) boardShell.markDirty();
+  ipcRenderer.send('annotations-changed', persistableItems());
+}
 function save() {
   document.body.classList.toggle('has-items', items.length > 0);
+  if (boardShell) boardShell.markDirty();
   clearTimeout(saveTimer);
   // 放大镜是"那一刻"的大截图快照(dataURL 几十 KB~MB),不进存档 —— 否则每次画东西都要把它全量 IPC + 写盘,
   // 放大镜一多就拖慢。它本就是临时的:会话内跟随窗口即可,关了再开不保留。
-  saveTimer = setTimeout(() => ipcRenderer.send('annotations-changed', items.filter((it) => it.type !== 'loupe')), 350);
+  saveTimer = setTimeout(() => ipcRenderer.send('annotations-changed', persistableItems()), 350);
+}
+
+// 平移单条标注对象的逻辑坐标（用于拖左/上边扩缩白板纸面时保持原有笔迹在屏幕原地不动）。
+function shiftItemCoords(it, dx, dy) {
+  if (!it) return;
+  if (it.type === 'note' || it.type === 'loupe') {
+    it.x += dx;
+    it.y += dy;
+  } else {
+    if (Array.isArray(it.from)) it.from = [it.from[0] + dx, it.from[1] + dy];
+    if (Array.isArray(it.to)) it.to = [it.to[0] + dx, it.to[1] + dy];
+    if (Array.isArray(it.points)) it.points = it.points.map(([px, py]) => [px + dx, py + dy]);
+  }
+}
+
+function shiftAllItems(dx, dy) {
+  if (!dx && !dy) return;
+  for (const it of items) shiftItemCoords(it, dx, dy);
+  for (const op of undoStack) {
+    if (op && op.op === 'del' && op.item) shiftItemCoords(op.item, dx, dy);
+  }
+  renderAll();
+  saveNow();
 }
 
 function addItem(item) {
@@ -420,16 +463,20 @@ function clearNoteSelection() {
 function bindNote(div, item) {
   div.addEventListener('mousedown', (e) => {
     if (mode !== 'draw' || div.classList.contains('editing')) return;
+    if (boardShell && boardShell.isSpaceDragging()) return;
     if (e.button !== 0) return; // 右键交给 contextmenu 删除
     e.stopPropagation();
     if (tool === 'eraser') { deleteItem(item.id); return; }
     selectNote(item);
-    // 拖动
-    const sx = e.clientX - item.x, sy = e.clientY - item.y;
+    // 拖动（白板缩放下同步除以 zoom 保持 1:1 跟手）
+    const startX = e.clientX, startY = e.clientY;
+    const origX = item.x, origY = item.y;
+    const z = scaleFactorForInput();
     let moved = false;
     const move = (ev) => {
       moved = true;
-      item.x = ev.clientX - sx; item.y = ev.clientY - sy;
+      item.x = origX + (ev.clientX - startX) / z;
+      item.y = origY + (ev.clientY - startY) / z;
       div.style.left = item.x + 'px'; div.style.top = item.y + 'px';
       bboxCache.delete(item.id); // 拖动后滚动区裁剪必须使用新位置
     };
@@ -464,12 +511,31 @@ function bindNote(div, item) {
   });
 }
 
+// 显式提交正在编辑中的便签（既供 blur 调用，也供白板关闭/退出冲刷协议在失焦窗口下强制落字）。
+function commitNoteEl(div, item) {
+  if (!div || !div.classList.contains('editing')) return;
+  div.contentEditable = 'false';
+  div.classList.remove('editing');
+  item.text = div.innerText.replace(/\n+$/, '');
+  bboxCache.delete(item.id); // 文字变了,包围盒重算
+  if (!item.text.trim()) deleteItem(item.id);
+  else save();
+}
+
+function commitEditingNotes() {
+  notesLayer.querySelectorAll('.note.editing').forEach((div) => {
+    const it = items.find((x) => String(x.id) === String(div.dataset.id));
+    if (it) commitNoteEl(div, it);
+  });
+}
+
 function editNote(div, item) {
   selectNote(item);
   div.classList.add('editing');
   div.contentEditable = 'true';
   // 窗口刚拿到焦点时直接 focus 偶尔不生效,下一帧再抓一次并把光标放到末尾
   requestAnimationFrame(() => {
+    if (!div.classList.contains('editing')) return;
     div.focus();
     const r = document.createRange();
     r.selectNodeContents(div);
@@ -478,13 +544,7 @@ function editNote(div, item) {
     sel.removeAllRanges();
     sel.addRange(r);
   });
-  const finish = () => {
-    div.contentEditable = 'false';
-    div.classList.remove('editing');
-    item.text = div.innerText.replace(/\n+$/, ''); bboxCache.delete(item.id); // 文字变了,包围盒重算
-    if (!item.text.trim()) deleteItem(item.id);
-    else save();
-  };
+  const finish = () => commitNoteEl(div, item);
   div.addEventListener('blur', finish, { once: true });
   div.addEventListener('keydown', (e) => {
     // Esc 或 Ctrl+Enter 结束输入;单独回车换行
@@ -524,21 +584,23 @@ let drawing = null; // 进行中的笔画
 
 svg.addEventListener('mousedown', (e) => {
   if (mode !== 'draw' || e.button !== 0) return;
+  if (boardShell && boardShell.isSpaceDragging()) return;
   clearNoteSelection(); // 在空白处落笔,取消便签选中
-  const x = e.clientX, y = cy(e.clientY);
+  const [x, rawY] = toCanvasPt(e.clientX, e.clientY);
+  const y = cy(rawY);
   // 不在落笔当下定 roff0:画笔模式下浮层在前台、读不到目标滚动区。回到查看模式由 bindPending 延迟绑定。
 
   if (regionShotArm) {
-    // 框选区域截图:框一块,松手截那块(复用放大镜的橡皮筋样式)
+    // 框选区域截图:框一块,松手截那块(复用放大镜的橡皮筋样式;橡皮筋在视口坐标系)
     const band = document.createElement('div');
     band.className = 'loupe-band';
-    band.style.left = x + 'px'; band.style.top = y + 'px'; band.style.width = '0'; band.style.height = '0';
+    band.style.left = e.clientX + 'px'; band.style.top = e.clientY + 'px'; band.style.width = '0'; band.style.height = '0';
     document.body.appendChild(band);
     drawing = { type: 'regionshot', from: [x, y], band, region: null };
     return;
   }
   if (tool === 'eraser') {
-    eraseInCircle(x, y);            // 落笔即擦掉圆范围内碰到的标注
+    eraseInCircle(e.clientX, e.clientY); // 橡皮擦与 el.getBoundingClientRect() 统一在视口坐标判定
     drawing = { type: 'eraser' };
     return;
   }
@@ -561,7 +623,7 @@ svg.addEventListener('mousedown', (e) => {
     // 放大镜:先框选一块(橡皮筋),松手再抓那块的放大快照
     const band = document.createElement('div');
     band.className = 'loupe-band';
-    band.style.left = x + 'px'; band.style.top = y + 'px'; band.style.width = '0'; band.style.height = '0';
+    band.style.left = e.clientX + 'px'; band.style.top = e.clientY + 'px'; band.style.width = '0'; band.style.height = '0';
     document.body.appendChild(band);
     drawing = { type: 'loupe', from: [x, y], band, region: null };
     return;
@@ -578,11 +640,12 @@ svg.addEventListener('mousedown', (e) => {
 
 window.addEventListener('mousemove', (e) => {
   if (!drawing) return;
-  const x = e.clientX, y = cy(e.clientY);
   if (drawing.type === 'eraser') {
-    if (e.buttons & 1) eraseInCircle(x, y);   // 按住划过:圆范围内碰到的都擦
+    if (e.buttons & 1) eraseInCircle(e.clientX, e.clientY);   // 按住划过:视口坐标统一命中判定
     return;
   }
+  const [x, rawY] = toCanvasPt(e.clientX, e.clientY);
+  const y = cy(rawY);
   if (drawing.type === 'ruler') {
     drawing.item.to = [x, y];
     updateRuler(drawing.el, drawing.item);
@@ -592,8 +655,9 @@ window.addEventListener('mousemove', (e) => {
     const [x1, y1] = drawing.from;
     const bx = Math.min(x1, x), by = Math.min(y1, y), bw = Math.abs(x - x1), bh = Math.abs(y - y1);
     drawing.region = { x: bx, y: by, w: bw, h: bh };
+    const z = scaleFactorForInput();
     const b = drawing.band;
-    b.style.left = bx + 'px'; b.style.top = by + 'px'; b.style.width = bw + 'px'; b.style.height = bh + 'px';
+    b.style.left = (bx * z) + 'px'; b.style.top = (by * z) + 'px'; b.style.width = (bw * z) + 'px'; b.style.height = (bh * z) + 'px';
     return;
   }
   if (drawing.type === 'arrow') {
@@ -943,6 +1007,11 @@ function requestRegionShot(region) {
 if (shotBtn) {
   shotBtn.addEventListener('click', () => {
     if (mode !== 'draw' || document.body.classList.contains('shooting')) return; // 防连点
+    if (surfaceKind === 'board' && boardShell) {
+      commitEditingNotes();
+      void boardShell.exportBoard('copy-and-save');
+      return;
+    }
     document.body.classList.add('shooting');
     // 兜底:主进程万一没回话(异常/被杀),2.5s 后也把工具条放回来,绝不让胶囊回不来
     clearTimeout(shotFailSafe);
@@ -1071,16 +1140,62 @@ ipcRenderer.on('loupe-result', (e, res) => {
 
 /* ---------- 与主进程协作 ---------- */
 
+function ensureBoardShell() {
+  if (boardShell || !window.WABoardShell) return boardShell;
+  boardShell = window.WABoardShell.create({
+    ipcRenderer,
+    getState: () => ({ mode, items, colors: COLORS, hlLayer, inkLayer }),
+    onCommitShift: (dx, dy) => shiftAllItems(dx, dy),
+    onForceFlush: () => {
+      commitEditingNotes();
+      clearTimeout(saveTimer);
+      return persistableItems();
+    },
+    onShowToast: (text) => showShotToast(text),
+    onRestoreToolbar: (toast) => restoreToolbar(toast),
+    onZoomChanged: (z) => { boardZoom = z || 1; },
+  });
+  return boardShell;
+}
+
+function updateChipTitle(annotateKey) {
+  const chip = document.getElementById('chip');
+  if (!chip) return;
+  if (surfaceKind === 'board') {
+    chip.title = '进入涂鸦模式（或双击白板）';
+  } else {
+    chip.title = annotateKey ? `标注这个窗口 (${annotateKey})` : '标注这个窗口';
+  }
+}
+
 ipcRenderer.on('init', (e, data) => {
+  data = data || {};
+  surfaceKind = data.surfaceKind === 'board' ? 'board' : 'window';
+  document.body.dataset.surface = surfaceKind;
   items = data.items || [];
   nextId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0) + 1;
   document.getElementById('app-name').textContent = data.appName || '';
   liveRegions = []; easedOff.clear();
+  if (surfaceKind === 'board') {
+    if (shotBtn) shotBtn.title = '导出高清白板图片（复制剪贴板并保存 PNG）· 右键=框选局部截图';
+    const clearBtn = document.getElementById('clear');
+    if (clearBtn) clearBtn.title = '清空白板涂鸦';
+    const shell = ensureBoardShell();
+    if (shell) shell.init(data);
+  } else {
+    boardZoom = 1;
+  }
+  updateChipTitle(data.annotateKey);
   renderAll();
+});
+
+ipcRenderer.on('hotkey-updated', (e, data) => {
+  if (data && typeof data.annotateKey === 'string') updateChipTitle(data.annotateKey);
 });
 
 ipcRenderer.on('mode', (e, m) => {
   mode = m;
+  if (m === 'view') commitEditingNotes();
   document.body.className = m + (items.length ? ' has-items' : '') + (tool === 'note' ? ' tool-note' : '');
   inkOpacity = 1; applyInk(false); // 透明度是临时查看效果;单条标注的大小保留在存档里
   if (m === 'view' && drawing) drawing = null;
@@ -1094,12 +1209,13 @@ ipcRenderer.on('mode', (e, m) => {
   } else {
     hideToolbar();                 // 播液态退场(收拢淡出)
   }
+  if (boardShell) boardShell.onModeChanged(m);
 });
 
 // 多区跟随:主进程每帧发来当前所有可滚动区(浮层本地 DIP + 各自内容位移),查看模式下每条标注
 // 按它落笔所在那块区缓动平移。绝对量、自我校正、不漂移;读不到时主进程发空数组,标注钉在窗口上。
 ipcRenderer.on('regions', (e, list) => {
-  if (mode !== 'view') return;
+  if (mode !== 'view' || surfaceKind === 'board') return;
   liveRegions = list || [];
   for (const k of [...easedOff.keys()]) if (!liveRegions.some((r) => r.key === k)) easedOff.delete(k); // 清消失区的残留
   if (!regionRAF) regionRAF = requestAnimationFrame(easeRegions);
@@ -1109,6 +1225,7 @@ ipcRenderer.on('regions', (e, list) => {
 // 刚切回窗口那一下,读取器还没锁定会误报一次"读不到",所以 window 状态延后 1.2s 再显示,躲开这个抖动。
 let bindHideTimer = null, bindPendingTimer = null;
 function showBind(state) {
+  if (surfaceKind === 'board') return;
   bindBadge.textContent = state === 'scroll' ? '跟随滚动中' : '钉在窗口 · 读不到滚动';
   bindBadge.classList.remove('scroll', 'window');
   bindBadge.classList.add(state, 'show');
@@ -1116,16 +1233,16 @@ function showBind(state) {
   bindHideTimer = setTimeout(() => bindBadge.classList.remove('show'), 2600);
 }
 ipcRenderer.on('bind-state', (e, state) => {
-  if (mode !== 'view') return;
+  if (mode !== 'view' || surfaceKind === 'board') return;
   clearTimeout(bindPendingTimer);
   if (state === 'scroll') showBind('scroll');
   else bindPendingTimer = setTimeout(() => { if (mode === 'view') showBind('window'); }, 1200);
 });
 
-// 查看模式:整窗穿透,但悬停到 ✎ 小按钮时临时接住鼠标
+// 查看模式:整窗穿透,但悬停到 ✎ 小按钮时临时接住鼠标（仅 window 模式，白板模式由右键菜单显式控制穿透）
 let ignoring = true;
 window.addEventListener('mousemove', (e) => {
-  if (mode !== 'view') return;
+  if (mode !== 'view' || surfaceKind !== 'window') return;
   const over = !!(e.target && e.target.closest && e.target.closest('.hoverable'));
   if (over === ignoring) {
     ignoring = !over;
