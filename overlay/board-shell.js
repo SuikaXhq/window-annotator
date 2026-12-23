@@ -24,6 +24,10 @@
 
     let dragging = null; // { kind: 'move' | 'resize', edge?: string }
     let dragMoveRAF = null;
+    let wheelRAF = null;
+    let wheelZoomSteps = 0;
+    let wheelOpacitySteps = 0;
+    let resizeObserver = null;
     let spaceHeld = false;
     let hudTimer = null;
     let thumbDirty = false;
@@ -37,12 +41,48 @@
       hudTimer = setTimeout(() => hudEl.classList.remove('show'), 950);
     }
 
+    // 同帧贴合视口缩放：非拉边拖拽时，直接按当前真实视口宽高 / 逻辑纸面宽高计算 CSS scale。
+    // 这样当主进程 setBounds 改变 OS 窗口尺寸时，ResizeObserver 在该帧 paint 前瞬间同步对齐，
+    // 彻底消除“IPC 早到或晚到 1 帧导致的先缩内容后缩窗口（或反向）双帧跳动”。
     function applyStageTransform() {
       if (!stageEl) return;
-      stageEl.style.width = canvasSize.width + 'px';
-      stageEl.style.height = canvasSize.height + 'px';
-      stageEl.style.transform = `scale(${zoom}) translate(${previewShiftX}px, ${previewShiftY}px)`;
+      const cw = Math.max(1, canvasSize.width || 560);
+      const ch = Math.max(1, canvasSize.height || 400);
+      stageEl.style.width = cw + 'px';
+      stageEl.style.height = ch + 'px';
+
+      const isResizing = (dragging && dragging.kind === 'resize') || previewShiftX !== 0 || previewShiftY !== 0;
+      if (isResizing) {
+        stageEl.style.transform = `scale(${zoom}) translate(${previewShiftX}px, ${previewShiftY}px)`;
+      } else {
+        const vw = window.innerWidth;
+        const vh = window.innerHeight;
+        const sx = vw > 0 ? vw / cw : zoom;
+        const sy = vh > 0 ? vh / ch : zoom;
+        stageEl.style.transform = `scale(${sx}, ${sy})`;
+      }
       if (typeof host.onZoomChanged === 'function') host.onZoomChanged(zoom, canvasSize);
+    }
+
+    function normalizeWheelStep(e) {
+      // 普通鼠标滚轮每格约 deltaY=100~120，触控板/高精度平滑滚轮为较小数值；统一按标准格数折算并限幅防暴冲。
+      const raw = e.deltaMode === 1 ? (-e.deltaY / 3) : (-e.deltaY / 100);
+      return Math.max(-1.5, Math.min(1.5, raw));
+    }
+
+    function flushWheelFrame() {
+      wheelRAF = null;
+      if (!active) { wheelZoomSteps = 0; wheelOpacitySteps = 0; return; }
+      if (wheelZoomSteps !== 0) {
+        const steps = wheelZoomSteps;
+        wheelZoomSteps = 0;
+        ipc.send('board-wheel-zoom', { factor: Math.pow(1.08, steps) });
+      }
+      if (wheelOpacitySteps !== 0) {
+        const steps = wheelOpacitySteps;
+        wheelOpacitySteps = 0;
+        ipc.send('board-wheel-opacity', { delta: steps * 0.08 });
+      }
     }
 
     function startDrag(kind, edge) {
@@ -304,12 +344,23 @@
         if (state.mode !== 'view') return;
         e.preventDefault();
         if (!e.deltaY) return;
-        if (e.altKey) {
-          ipc.send('board-wheel-opacity', { delta: e.deltaY < 0 ? 0.08 : -0.08 });
-        } else {
-          ipc.send('board-wheel-zoom', { delta: e.deltaY < 0 ? 0.1 : -0.1 });
-        }
+        const step = normalizeWheelStep(e);
+        if (!step) return;
+        if (e.altKey) wheelOpacitySteps += step;
+        else wheelZoomSteps += step;
+        if (!wheelRAF) wheelRAF = requestAnimationFrame(flushWheelFrame);
       }, { passive: false });
+
+      // 视口尺寸变化时在 paint 前同帧同步白板缩放，消灭跨进程缩放撕裂跳动。
+      window.addEventListener('resize', () => {
+        if (active) applyStageTransform();
+      });
+      if (typeof window.ResizeObserver === 'function') {
+        resizeObserver = new window.ResizeObserver(() => {
+          if (active) applyStageTransform();
+        });
+        resizeObserver.observe(document.documentElement);
+      }
 
       window.addEventListener('keydown', (e) => {
         if (!active) return;

@@ -200,6 +200,8 @@ function createPinManager({
       visible: false,
       items: canvasStore.filterPersistable(items),
       drag: null,
+      zoomSessionTimer: null,
+      metaSaveTimer: null,    // 滚轮缩放/透明防抖落盘定时器，避免高频同步写盘卡顿
       archiving: false,
       flushedForClose: false,
       ready: false,
@@ -249,6 +251,7 @@ function createPinManager({
     });
 
     win.on('closed', () => {
+      clearBoardTimers(b);
       boards.delete(b.id);
       emitStateChanged();
     });
@@ -344,10 +347,43 @@ function createPinManager({
     return restored;
   }
 
+  // 清理白板关联的防抖定时器与缩放会话锁
+  function clearZoomSession(b) {
+    if (!b) return;
+    if (b.zoomSessionTimer) { clearTimeout(b.zoomSessionTimer); b.zoomSessionTimer = null; }
+  }
+
+  function clearBoardTimers(b) {
+    if (!b) return;
+    clearZoomSession(b);
+    if (b.metaSaveTimer) { clearTimeout(b.metaSaveTimer); b.metaSaveTimer = null; }
+  }
+
+  // 防抖写盘元数据：避免滚轮高频触发同步 fs.writeFileSync + renameSync 阻塞主进程造成缩放顿挫。
+  function scheduleMetaSave(b, delay = 400) {
+    if (!b) return;
+    if (b.metaSaveTimer) clearTimeout(b.metaSaveTimer);
+    b.metaSaveTimer = setTimeout(() => {
+      b.metaSaveTimer = null;
+      if (!boards.has(b.id)) return;
+      canvasStore.saveBoardMeta(b.id, {
+        windowBounds: b.bounds,
+        canvasSize: b.canvasSize,
+        zoom: b.zoom,
+        opacity: b.opacity,
+      });
+    }, delay);
+  }
+
+  function sameRect(a, c) {
+    return !!a && !!c && a.x === c.x && a.y === c.y && a.width === c.width && a.height === c.height;
+  }
+
   // ---------- 拖移与八方向拉伸（绝对起点差值，无逐帧漂移） ----------
 
   function startDrag(b, { kind, edge } = {}) {
     if (!b || !b.win || b.win.isDestroyed()) return;
+    clearZoomSession(b);
     b.drag = {
       kind: kind === 'resize' ? 'resize' : 'move',
       edge: edge || '',
@@ -414,27 +450,55 @@ function createPinManager({
 
   // ---------- 视图缩放、透明度、置顶与鼠标穿透 ----------
 
-  function wheelZoom(b, { delta = 0, reset = false } = {}) {
+  function wheelZoom(b, { delta = 0, factor = null, reset = false } = {}) {
     if (!b || !b.win || b.win.isDestroyed()) return;
-    const curBounds = b.win.getBounds();
-    const targetZoom = reset ? 1 : (b.zoom + delta);
+    // 连续缩放会话内以内存记录的精确 bounds 为准，不反复读受取整抖动的 getBounds。
+    if (!b.zoomSessionTimer) {
+      b.bounds = b.win.getBounds();
+    }
+    if (b.zoomSessionTimer) clearTimeout(b.zoomSessionTimer);
+    b.zoomSessionTimer = setTimeout(() => {
+      b.zoomSessionTimer = null;
+    }, 450);
+
+    let targetZoom;
+    if (reset) targetZoom = 1;
+    else if (Number.isFinite(factor) && factor > 0) targetZoom = b.zoom * factor;
+    else targetZoom = b.zoom + delta;
+
+    let cursor = null;
+    if (!reset) {
+      try { cursor = screen.getCursorScreenPoint(); } catch { cursor = null; }
+    }
+
     const res = boardGeom.computeZoomBounds({
-      bounds: curBounds,
+      bounds: b.bounds,
       canvasSize: b.canvasSize,
       nextZoom: targetZoom,
-      workArea: workAreaForBounds(curBounds),
+      workArea: workAreaForBounds(b.bounds),
+      cursor,
     });
+    const moved = res.bounds.x !== b.bounds.x || res.bounds.y !== b.bounds.y;
+    const resized = res.bounds.width !== b.bounds.width || res.bounds.height !== b.bounds.height;
+    const zoomChanged = Math.abs(b.zoom - res.zoom) > 1e-5;
     b.zoom = res.zoom;
     b.bounds = res.bounds;
-    b.win.setBounds(res.bounds);
-    b.win.webContents.send('board-geometry', {
-      canvasSize: b.canvasSize,
-      zoom: b.zoom,
-      previewShiftX: 0,
-      previewShiftY: 0,
-      showHud: true,
-    });
-    canvasStore.saveBoardMeta(b.id, { windowBounds: b.bounds, zoom: b.zoom });
+    if (moved) {
+      b.win.setBounds(res.bounds);
+    } else if (resized) {
+      // 左上角不动时直接调用 setSize（Win32 SWP_NOMOVE），彻底消除 Windows DWM 移动旧纹理导致的 1 帧跳动。
+      b.win.setSize(res.bounds.width, res.bounds.height);
+    }
+    if (moved || resized || zoomChanged || reset) {
+      b.win.webContents.send('board-geometry', {
+        canvasSize: b.canvasSize,
+        zoom: b.zoom,
+        previewShiftX: 0,
+        previewShiftY: 0,
+        showHud: true,
+      });
+      scheduleMetaSave(b, 400);
+    }
   }
 
   function wheelOpacity(b, { delta = 0 } = {}) {
@@ -447,7 +511,7 @@ function createPinManager({
       clickThrough: b.clickThrough,
       showHud: 'opacity',
     });
-    canvasStore.saveBoardMeta(b.id, { opacity: b.opacity });
+    scheduleMetaSave(b, 400);
   }
 
   function setAlwaysOnTop(b, on) {
@@ -617,6 +681,7 @@ function createPinManager({
     const b = boards.get(id);
     if (!b || b.archiving) return;
     b.archiving = true;
+    clearBoardTimers(b);
     try {
       if (b.win && !b.win.isDestroyed()) {
         b.bounds = b.win.getBounds();
@@ -651,6 +716,7 @@ function createPinManager({
 
     quitPhase = 'flushing';
     Promise.all(alive.map(async (b) => {
+      clearBoardTimers(b);
       try {
         if (b.win && !b.win.isDestroyed()) b.bounds = b.win.getBounds();
         const flushed = await flushBoard(b, 'quit');

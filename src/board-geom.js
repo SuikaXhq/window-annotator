@@ -143,22 +143,55 @@ function computeResizeResult({ edge, startBounds, startCanvasSize, zoom = 1, sta
   };
 }
 
-// 查看态滚轮中心缩放：保持当前窗口中心位置不变，逻辑纸面尺寸 canvasSize 保持原样。
-function computeZoomBounds({ bounds, canvasSize, nextZoom, workArea }) {
+// 宽松屏内保留（用于滚轮缩放）：避免把靠边/半出屏的白板猛拽回屏内造成跳动，同时确保至少保留一小块可抓区域。
+function keepPartiallyInWorkArea(bounds, workArea) {
+  if (!workArea) return { ...bounds };
+  const width = Math.max(MIN_WINDOW.width, Math.round(bounds.width));
+  const height = Math.max(MIN_WINDOW.height, Math.round(bounds.height));
+  const keepW = Math.min(80, width);
+  const keepH = Math.min(60, height);
+  const minX = workArea.x + keepW - width;
+  const maxX = workArea.x + workArea.width - keepW;
+  const minY = workArea.y + keepH - height;
+  const maxY = workArea.y + workArea.height - keepH;
+  return {
+    x: Math.round(clamp(minX, maxX, bounds.x)),
+    y: Math.round(clamp(minY, maxY, bounds.y)),
+    width,
+    height,
+  };
+}
+
+// 查看态滚轮缩放：
+// - 默认锚定窗口左上角（仅改宽高、不改 x/y，规避 Windows DWM 移动旧帧纹理造成的 1 帧跳动）；
+// - 传入 cursor 时，仅当持续缩小导致右/下边逼近光标才最小幅度跟进，避免白板从鼠标底下溜走；
+// - 显式传入 anchorCenter 时按指定浮点中心缩放；边界仅做防飞出保护，不强拽靠边白板。
+function computeZoomBounds({ bounds, canvasSize, nextZoom, workArea, cursor, anchorCenter }) {
   const z = clampZoom(nextZoom, canvasSize.width, canvasSize.height);
   const nextW = Math.round(canvasSize.width * z);
   const nextH = Math.round(canvasSize.height * z);
-  const cx = bounds.x + bounds.width / 2;
-  const cy = bounds.y + bounds.height / 2;
-  const raw = {
-    x: Math.round(cx - nextW / 2),
-    y: Math.round(cy - nextH / 2),
-    width: nextW,
-    height: nextH,
-  };
+
+  let nextX = Math.round(bounds.x);
+  let nextY = Math.round(bounds.y);
+
+  if (anchorCenter && Number.isFinite(anchorCenter.x) && Number.isFinite(anchorCenter.y)) {
+    nextX = Math.round(anchorCenter.x - nextW / 2);
+    nextY = Math.round(anchorCenter.y - nextH / 2);
+  } else if (cursor && Number.isFinite(cursor.x) && Number.isFinite(cursor.y)) {
+    const padX = Math.min(20, Math.floor(nextW / 4));
+    const padY = Math.min(20, Math.floor(nextH / 4));
+    if (cursor.x >= bounds.x && cursor.x <= bounds.x + bounds.width && cursor.x > nextX + nextW - padX) {
+      nextX = Math.round(cursor.x - nextW + padX);
+    }
+    if (cursor.y >= bounds.y && cursor.y <= bounds.y + bounds.height && cursor.y > nextY + nextH - padY) {
+      nextY = Math.round(cursor.y - nextH + padY);
+    }
+  }
+
+  const raw = { x: nextX, y: nextY, width: nextW, height: nextH };
   return {
     zoom: z,
-    bounds: workArea ? clampBoundsToWorkArea(raw, workArea) : raw,
+    bounds: workArea ? keepPartiallyInWorkArea(raw, workArea) : raw,
   };
 }
 
@@ -175,6 +208,7 @@ module.exports = {
   clampZoom,
   windowSizeFromCanvas,
   clampBoundsToWorkArea,
+  keepPartiallyInWorkArea,
   initialBoardBounds,
   computeMoveBounds,
   computeResizeResult,

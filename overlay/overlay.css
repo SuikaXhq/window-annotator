@@ -298,6 +298,7 @@ body[data-surface="board"] #board-stage {
   position: absolute; inset: auto; left: 0; top: 0;
   overflow: visible;
   transform-origin: 0 0;
+  will-change: transform;
 }
 body[data-surface="board"] #canvas,
 body[data-surface="board"] #notes {
