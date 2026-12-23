@@ -1,6 +1,7 @@
 * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
 html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; }
 
+#board-surface, #board-stage { position: fixed; inset: 0; width: 100%; height: 100%; }
 #canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
 body.view #canvas { pointer-events: none; }
 body.draw #canvas { cursor: crosshair; }
@@ -130,13 +131,14 @@ body.shooting #more-panel,
 body.shooting #frame,
 body.shooting #chip,
 body.shooting #bind-badge,
-body.shooting #ink-badge { visibility: hidden !important; }
+body.shooting #ink-badge,
+body.shooting #board-hud { visibility: hidden !important; }
 
 /* 工具条:Apple「液态玻璃」胶囊 —— 高透背板(强模糊 + 提饱和 + 提亮做出折射通透感)+ 顶沿镜面高光
    + 底沿柔光 + 左右边缘透镜(多层 inset)+ 一道静态斜向高光条。静止时就有玻璃的通透与折光,不再是死板磨砂。
    始终 display:flex,进出由 .shown / .hiding 播 keyframe(见下);静止(view)时落在隐藏态。 */
 #toolbar {
-  position: fixed; top: 10px; left: 50%;
+  position: fixed; top: 10px; left: 50%; z-index: 18;
   display: flex; align-items: center; gap: 3px; overflow: hidden;
   border-radius: 999px; padding: 5px 10px;
   font-family: 'Segoe UI', system-ui, sans-serif;
@@ -277,3 +279,83 @@ body[data-toolbar-tier="tiny"] #done { padding-left: 6px; padding-right: 6px; fo
 .swatch.custom { box-shadow: 0 0 0 1px rgba(255,255,255,.35); }
 /* 白色/浅色块:内描一圈暗线,在深色工具条上看得出边界(否则白块和条对比弱、像"没有块") */
 .swatch.light { box-shadow: inset 0 0 0 1px rgba(0,0,0,.22); }
+
+/* ---------- 独立纯白悬浮白板专属样式（默认 window 模式下全部隐藏、零侵入） ---------- */
+#toolbar #board-close,
+#board-hud,
+#board-drag-bar,
+#board-resize-handles { display: none; }
+
+body[data-surface="board"] #board-surface {
+  position: fixed; inset: 0; width: 100%; height: 100%;
+  background: #ffffff;
+  border-radius: 10px;
+  overflow: hidden;
+  /* 纯内描边（无外伸阴影、不占 border 像素），避免 1px 坐标偏移与透明外边距吃点击 */
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .14);
+}
+body[data-surface="board"] #board-stage {
+  position: absolute; inset: auto; left: 0; top: 0;
+  overflow: visible;
+  transform-origin: 0 0;
+}
+body[data-surface="board"] #canvas,
+body[data-surface="board"] #notes {
+  position: absolute; inset: 0; width: 100%; height: 100%;
+  overflow: visible;
+}
+body[data-surface="board"] #app-name,
+body[data-surface="board"] #bind-badge { display: none !important; }
+body[data-surface="board"] #toolbar #board-close {
+  display: inline-flex;
+  font-size: 16px;
+  color: rgba(255, 255, 255, .82);
+}
+body[data-surface="board"] #toolbar #board-close:hover {
+  background: rgba(229, 72, 77, .88);
+  color: #fff;
+}
+body[data-surface="board"].view #board-surface { cursor: grab; }
+body[data-surface="board"].board-dragging #board-surface,
+body[data-surface="board"].board-dragging #canvas { cursor: grabbing !important; }
+body[data-surface="board"].draw.board-space-drag #canvas { cursor: grab !important; }
+
+/* 查看态/涂鸦态通用的白板轻提示胶囊（缩放比例、透明度） */
+body[data-surface="board"] #board-hud {
+  display: block;
+  position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
+  pointer-events: none; z-index: 16;
+  padding: 4px 11px; border-radius: 999px;
+  font-family: 'Segoe UI', system-ui, sans-serif; font-size: 11.5px; line-height: 1.2;
+  color: rgba(255, 255, 255, .94); background: rgba(24, 24, 27, .88);
+  border: 1px solid rgba(255, 255, 255, .1);
+  opacity: 0; transition: opacity .16s ease;
+}
+body[data-surface="board"] #board-hud.show { opacity: .95; }
+
+/* 涂鸦态顶部隐形拖动条（方便随时挪动白板，工具栏 z-index 更高不遮挡按钮） */
+body[data-surface="board"].draw #board-drag-bar {
+  display: block;
+  position: fixed; top: 0; left: 10px; right: 10px; height: 10px;
+  z-index: 10; cursor: grab;
+}
+body[data-surface="board"].draw #board-drag-bar:active { cursor: grabbing; }
+
+/* 八方向拉边扩纸热区：查看态 8px、涂鸦态 6px */
+body[data-surface="board"] #board-resize-handles {
+  display: block;
+  position: fixed; inset: 0; pointer-events: none; z-index: 12;
+  --rz-edge: 8px; --rz-corner: 12px;
+}
+body[data-surface="board"].draw #board-resize-handles {
+  --rz-edge: 6px; --rz-corner: 10px;
+}
+#board-resize-handles .rz { position: absolute; pointer-events: auto; }
+#board-resize-handles .rz-n { top: 0; left: var(--rz-corner); right: var(--rz-corner); height: var(--rz-edge); cursor: ns-resize; }
+#board-resize-handles .rz-s { bottom: 0; left: var(--rz-corner); right: var(--rz-corner); height: var(--rz-edge); cursor: ns-resize; }
+#board-resize-handles .rz-w { left: 0; top: var(--rz-corner); bottom: var(--rz-corner); width: var(--rz-edge); cursor: ew-resize; }
+#board-resize-handles .rz-e { right: 0; top: var(--rz-corner); bottom: var(--rz-corner); width: var(--rz-edge); cursor: ew-resize; }
+#board-resize-handles .rz-nw { top: 0; left: 0; width: var(--rz-corner); height: var(--rz-corner); cursor: nwse-resize; }
+#board-resize-handles .rz-ne { top: 0; right: 0; width: var(--rz-corner); height: var(--rz-corner); cursor: nesw-resize; }
+#board-resize-handles .rz-sw { bottom: 0; left: 0; width: var(--rz-corner); height: var(--rz-corner); cursor: nesw-resize; }
+#board-resize-handles .rz-se { bottom: 0; right: 0; width: var(--rz-corner); height: var(--rz-corner); cursor: nwse-resize; }

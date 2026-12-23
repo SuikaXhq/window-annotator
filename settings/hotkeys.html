@@ -1,0 +1,305 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>快捷键设置 - Window Annotator</title>
+<style>
+  * { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+  html, body {
+    width: 100%; height: 100%;
+    font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+    background: #f5f6fa; color: #1c1c1f; font-size: 13px;
+    overflow: hidden;
+  }
+  .wrap {
+    display: flex; flex-direction: column; height: 100%;
+    padding: 16px 18px 14px;
+  }
+  .header {
+    display: flex; align-items: baseline; justify-content: space-between;
+    margin-bottom: 10px;
+  }
+  .header h1 { font-size: 15px; font-weight: 600; }
+  .header .sub { font-size: 11.5px; color: rgba(0, 0, 0, .5); }
+
+  .banner {
+    min-height: 22px; margin-bottom: 8px; padding: 5px 10px;
+    border-radius: 7px; font-size: 12px; display: none;
+  }
+  .banner.show { display: block; }
+  .banner.error { background: rgba(229, 72, 77, .12); color: #c62828; border: 1px solid rgba(229, 72, 77, .28); }
+  .banner.ok { background: rgba(18, 161, 80, .12); color: #0e7a3d; border: 1px solid rgba(18, 161, 80, .25); }
+
+  .list {
+    flex: 1; overflow-y: auto; display: flex; flex-direction: column; gap: 6px;
+    padding-right: 2px;
+  }
+  .section-title {
+    margin-top: 8px; font-size: 11.5px; color: rgba(0, 0, 0, .48);
+    padding: 0 2px;
+  }
+  .row {
+    display: flex; align-items: center; gap: 8px;
+    padding: 8px 10px; border-radius: 9px;
+    background: #ffffff; border: 1px solid rgba(0, 0, 0, .07);
+  }
+  .row.reserved { opacity: .82; }
+  .info { flex: 1; min-width: 0; }
+  .label { font-weight: 500; font-size: 13px; }
+  .meta { font-size: 11px; margin-top: 2px; color: rgba(0, 0, 0, .48); }
+  .meta.ok { color: #12a150; }
+  .meta.fallback { color: #d97706; }
+  .meta.conflict { color: #dc2626; font-weight: 500; }
+
+  .key-btn {
+    min-width: 132px; height: 28px; padding: 0 10px;
+    border-radius: 7px; border: 1px solid rgba(0, 0, 0, .15);
+    background: #f8f9fc; color: #1c1c1f;
+    font-size: 12px; font-family: 'Segoe UI', Consolas, monospace;
+    cursor: pointer; transition: all .12s ease;
+  }
+  .key-btn:hover { border-color: #0e8fd8; background: #eef7fd; }
+  .key-btn.recording {
+    border-color: #e5484d; background: rgba(229, 72, 77, .08); color: #c62828;
+    box-shadow: 0 0 0 2px rgba(229, 72, 77, .18);
+  }
+
+  .clear-btn {
+    height: 28px; padding: 0 8px; border-radius: 7px;
+    border: 1px solid rgba(0, 0, 0, .1); background: transparent;
+    color: rgba(0, 0, 0, .55); font-size: 11.5px; cursor: pointer;
+  }
+  .clear-btn:hover { background: rgba(0, 0, 0, .05); color: #1c1c1f; }
+
+  .footer {
+    display: flex; align-items: center; justify-content: space-between;
+    margin-top: 12px; padding-top: 10px; border-top: 1px solid rgba(0, 0, 0, .08);
+  }
+  .btn {
+    height: 30px; padding: 0 14px; border-radius: 8px; font-size: 12.5px; cursor: pointer;
+    border: 1px solid rgba(0, 0, 0, .14); background: #fff; color: #1c1c1f;
+  }
+  .btn:hover { background: #f0f2f7; }
+  .btn.primary { background: #1c1c1f; color: #fff; border-color: #1c1c1f; }
+  .btn.primary:hover { background: #323238; }
+
+  @media (prefers-color-scheme: dark) {
+    html, body { background: #1e1e22; color: rgba(255, 255, 255, .92); }
+    .header .sub, .section-title, .meta { color: rgba(255, 255, 255, .48); }
+    .row { background: #2a2a30; border-color: rgba(255, 255, 255, .08); }
+    .key-btn { background: #222227; color: rgba(255, 255, 255, .9); border-color: rgba(255, 255, 255, .16); }
+    .key-btn:hover { border-color: #38bdf8; background: rgba(56, 189, 248, .12); }
+    .key-btn.recording { border-color: #f87171; background: rgba(248, 113, 113, .14); color: #fca5a5; }
+    .clear-btn { color: rgba(255, 255, 255, .55); border-color: rgba(255, 255, 255, .12); }
+    .clear-btn:hover { background: rgba(255, 255, 255, .08); color: #fff; }
+    .footer { border-top-color: rgba(255, 255, 255, .1); }
+    .btn { background: #2a2a30; color: rgba(255, 255, 255, .9); border-color: rgba(255, 255, 255, .14); }
+    .btn:hover { background: #34343c; }
+    .btn.primary { background: #e5484d; border-color: #e5484d; color: #fff; }
+    .btn.primary:hover { background: #dc353b; }
+    .banner.error { background: rgba(248, 113, 113, .16); color: #fca5a5; }
+    .banner.ok { background: rgba(74, 222, 128, .14); color: #86efac; }
+  }
+</style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="header">
+      <h1>快捷键设置</h1>
+      <span class="sub">点击按钮后按下目标组合键，Esc 取消</span>
+    </div>
+    <div id="banner" class="banner"></div>
+    <div id="list" class="list"></div>
+    <div class="footer">
+      <button id="btn-reset" class="btn">恢复默认</button>
+      <button id="btn-close" class="btn primary">完成</button>
+    </div>
+  </div>
+
+<script>
+'use strict';
+const { ipcRenderer } = require('electron');
+
+const listEl = document.getElementById('list');
+const bannerEl = document.getElementById('banner');
+let items = [];
+let recordingId = null;
+
+function showBanner(type, text) {
+  if (!text) {
+    bannerEl.className = 'banner';
+    bannerEl.textContent = '';
+    return;
+  }
+  bannerEl.className = 'banner show ' + type;
+  bannerEl.textContent = text;
+}
+
+function statusText(item) {
+  if (!item.active) {
+    return { cls: '', text: item.status === 'disabled' ? '已禁用 · ' + item.reservedHint : '已预留 · ' + item.reservedHint };
+  }
+  if (item.status === 'ok') return { cls: 'ok', text: '已生效' };
+  if (item.status === 'fallback') return { cls: 'fallback', text: '默认键被占用，已自动使用备用键' };
+  if (item.status === 'conflict') return { cls: 'conflict', text: '被其他软件占用，未生效' };
+  return { cls: '', text: '已禁用' };
+}
+
+function render() {
+  listEl.innerHTML = '';
+  const activeItems = items.filter((it) => it.active);
+  const reservedItems = items.filter((it) => !it.active);
+
+  const appendRow = (it) => {
+    const row = document.createElement('div');
+    row.className = 'row' + (it.active ? '' : ' reserved');
+    const st = statusText(it);
+
+    const info = document.createElement('div');
+    info.className = 'info';
+    const lbl = document.createElement('div');
+    lbl.className = 'label';
+    lbl.textContent = it.label;
+    const meta = document.createElement('div');
+    meta.className = 'meta ' + st.cls;
+    meta.textContent = st.text;
+    info.appendChild(lbl);
+    info.appendChild(meta);
+
+    const keyBtn = document.createElement('button');
+    keyBtn.className = 'key-btn' + (recordingId === it.id ? ' recording' : '');
+    keyBtn.dataset.record = it.id;
+    keyBtn.textContent = recordingId === it.id ? '请按下组合键…' : (it.displayKey || '未设置');
+    keyBtn.addEventListener('click', () => startRecording(it.id));
+
+    const clearBtn = document.createElement('button');
+    clearBtn.className = 'clear-btn';
+    clearBtn.dataset.clear = it.id;
+    clearBtn.textContent = '禁用';
+    clearBtn.title = '清空并禁用此快捷键';
+    clearBtn.addEventListener('click', () => {
+      stopRecording(false);
+      ipcRenderer.send('hotkeys:set', { id: it.id, accelerator: '' });
+    });
+
+    row.appendChild(info);
+    row.appendChild(keyBtn);
+    row.appendChild(clearBtn);
+    listEl.appendChild(row);
+  };
+
+  activeItems.forEach(appendRow);
+  if (reservedItems.length) {
+    const title = document.createElement('div');
+    title.className = 'section-title';
+    title.textContent = '后续版本预留（提前配置，暂不占用系统热键）';
+    listEl.appendChild(title);
+    reservedItems.forEach(appendRow);
+  }
+}
+
+function startRecording(id) {
+  if (recordingId === id) {
+    stopRecording(true);
+    return;
+  }
+  recordingId = id;
+  showBanner('', '');
+  ipcRenderer.send('hotkeys:pause');
+  render();
+}
+
+function stopRecording(shouldResume) {
+  if (!recordingId) return;
+  recordingId = null;
+  if (shouldResume) ipcRenderer.send('hotkeys:resume');
+  render();
+}
+
+// 将浏览器 KeyboardEvent 转换为 Electron Accelerator 字符串（忽略纯修饰键）
+function eventToAccelerator(e) {
+  const mods = [];
+  if (e.ctrlKey) mods.push('Control');
+  if (e.shiftKey) mods.push('Shift');
+  if (e.altKey) mods.push('Alt');
+  if (e.metaKey) mods.push('Super');
+
+  const ignoreKeys = new Set(['Control', 'Shift', 'Alt', 'Meta', 'OS', 'Dead', 'Process']);
+  if (ignoreKeys.has(e.key)) return null;
+
+  let mainKey = '';
+  if (/^Key([A-Z])$/.test(e.code)) mainKey = e.code.slice(3);
+  else if (/^Digit([0-9])$/.test(e.code)) mainKey = e.code.slice(5);
+  else if (/^F([1-9]|1[0-2])$/.test(e.code)) mainKey = e.code;
+  else if (e.code === 'Space') mainKey = 'Space';
+  else if (e.code === 'ArrowUp') mainKey = 'Up';
+  else if (e.code === 'ArrowDown') mainKey = 'Down';
+  else if (e.code === 'ArrowLeft') mainKey = 'Left';
+  else if (e.code === 'ArrowRight') mainKey = 'Right';
+  else if (e.code === 'Minus') mainKey = '-';
+  else if (e.code === 'Equal') mainKey = '=';
+  else if (e.code === 'BracketLeft') mainKey = '[';
+  else if (e.code === 'BracketRight') mainKey = ']';
+  else if (e.code === 'Backslash') mainKey = '\\';
+  else if (e.code === 'Semicolon') mainKey = ';';
+  else if (e.code === 'Quote') mainKey = "'";
+  else if (e.code === 'Comma') mainKey = ',';
+  else if (e.code === 'Period') mainKey = '.';
+  else if (e.code === 'Slash') mainKey = '/';
+  else if (e.code === 'Backquote') mainKey = '`';
+  else if (e.key && e.key.length === 1) mainKey = e.key.toUpperCase();
+  else return null;
+
+  return mods.length ? `${mods.join('+')}+${mainKey}` : mainKey;
+}
+
+window.addEventListener('keydown', (e) => {
+  if (!recordingId) {
+    if (e.key === 'Escape') window.close();
+    return;
+  }
+  e.preventDefault();
+  e.stopPropagation();
+  if (e.key === 'Escape') {
+    stopRecording(true);
+    return;
+  }
+  const acc = eventToAccelerator(e);
+  if (!acc) return;
+  const targetId = recordingId;
+  recordingId = null;
+  render();
+  ipcRenderer.send('hotkeys:set', { id: targetId, accelerator: acc });
+});
+
+window.addEventListener('blur', () => {
+  if (recordingId) stopRecording(true);
+});
+
+document.getElementById('btn-reset').addEventListener('click', () => {
+  stopRecording(false);
+  ipcRenderer.send('hotkeys:reset');
+});
+document.getElementById('btn-close').addEventListener('click', () => {
+  stopRecording(true);
+  window.close();
+});
+
+ipcRenderer.on('hotkeys:state', (_e, payload) => {
+  items = (payload && payload.items) || [];
+  render();
+});
+
+ipcRenderer.on('hotkeys:set-result', (_e, res) => {
+  recordingId = null;
+  if (res && Array.isArray(res.items)) items = res.items;
+  render();
+  if (res && !res.ok) showBanner('error', res.error || '快捷键设置失败');
+  else if (res && res.notice) showBanner('ok', '已保存（' + res.notice + '）');
+  else showBanner('ok', '快捷键已更新并生效');
+});
+
+ipcRenderer.send('hotkeys:get');
+</script>
+</body>
+</html>
