@@ -119,21 +119,36 @@ app.whenReady().then(async () => {
     const noteAfterLeft = await js('items.find(i => i.id === 5).x');
     check('拖左边扩纸 60px 后逻辑纸面变为 720 且所有涂鸦坐标平移 +60', b1.canvasSize.width === 720 && penAfterLeft === 100 && noteAfterLeft === 160, `w=${b1.canvasSize.width}, penX=${penAfterLeft}, noteX=${noteAfterLeft}`);
 
-    // 6) 查看态滚轮等比缩放：放大时左上角纹丝不动（防 DWM 1 帧跳动），stage 缩放与视口精确对齐
+    // 6) 查看态滚轮等比放大与缩小：校验真实 OS 窗口尺寸（win.getBounds）与渲染视口（innerWidth）确实同步变大与变小
     const beforeZoomBounds = b1.win.getBounds();
     main.pinManager.wheelZoom(b1, { factor: 1.08 });
     main.pinManager.wheelZoom(b1, { factor: 1.08 });
     await sleep(160);
+    const grownOs = b1.win.getBounds();
     const zoomedState = await js('({ iw: innerWidth, ih: innerHeight, tf: document.getElementById("board-stage").style.transform })');
-    check('查看态连续等比放大：左上角零位移且画布与视口同帧严丝合缝',
-      b1.bounds.x === beforeZoomBounds.x && b1.bounds.y === beforeZoomBounds.y && zoomedState.iw === b1.bounds.width && zoomedState.tf.startsWith('scale('),
-      JSON.stringify({ before: beforeZoomBounds, after: b1.bounds, zoomedState }));
+    check('查看态连续等比放大：左上角零位移且真实窗口与视口同帧严丝合缝',
+      grownOs.x === beforeZoomBounds.x && grownOs.y === beforeZoomBounds.y && grownOs.width === b1.bounds.width && grownOs.width > beforeZoomBounds.width && zoomedState.iw === grownOs.width && zoomedState.tf.startsWith('scale('),
+      JSON.stringify({ before: beforeZoomBounds, grownOs, zoomedState }));
 
-    // 再缩放到 0.5x：窗口缩小、canvasSize 保持 720x400 不变；高清离屏导出不受缩小变糊
+    // 连续等比缩小回归：确认 Electron resizable:false 下 setSize 不会被 minSize 锁死，真实窗口与视口确实缩小
+    main.pinManager.wheelZoom(b1, { factor: 1 / 1.08 });
+    main.pinManager.wheelZoom(b1, { factor: 1 / 1.08 });
+    main.pinManager.wheelZoom(b1, { factor: 1 / 1.08 });
+    await sleep(160);
+    const shrunkOs = b1.win.getBounds();
+    const shrunkInner = await js('({ iw: innerWidth, ih: innerHeight })');
+    check('查看态连续等比缩小：真实 OS 窗口与视口确实缩小（不被 minSize 锁死）',
+      shrunkOs.width === b1.bounds.width && shrunkOs.width < beforeZoomBounds.width && shrunkInner.iw === shrunkOs.width,
+      JSON.stringify({ before: beforeZoomBounds.width, grown: grownOs.width, shrunkOs, shrunkInner }));
+
+    // 再缩放到 0.5x：真实窗口缩小、canvasSize 保持 720x400 不变；高清离屏导出不受缩小变糊
     main.pinManager.wheelZoom(b1, { reset: true });
     main.pinManager.wheelZoom(b1, { delta: -0.5 });
     await sleep(200);
-    check('查看态缩放 0.5x：窗口宽度减半，逻辑纸面保持 720x400', Math.abs(b1.zoom - 0.5) < 0.01 && b1.bounds.width === 360 && b1.canvasSize.width === 720);
+    const halfOs = b1.win.getBounds();
+    check('查看态缩放 0.5x：真实窗口宽度减半为 360，逻辑纸面保持 720x400',
+      Math.abs(b1.zoom - 0.5) < 0.01 && halfOs.width === 360 && b1.bounds.width === 360 && b1.canvasSize.width === 720,
+      JSON.stringify({ halfOs, zoom: b1.zoom }));
 
     // 7) 缩小态下触发离屏高清导出（copy-and-save），验证剪贴板非空且 PNG 为高清（>= 720*2 或 720*dpr）
     clipboard.clear();

@@ -168,6 +168,8 @@ function createPinManager({
       frame: false,
       transparent: true,
       backgroundColor: '#00000000',
+      minWidth: 1,
+      minHeight: 1,
       resizable: false,
       movable: false,
       minimizable: false,
@@ -486,7 +488,9 @@ function createPinManager({
     if (moved) {
       b.win.setBounds(res.bounds);
     } else if (resized) {
-      // 左上角不动时直接调用 setSize（Win32 SWP_NOMOVE），彻底消除 Windows DWM 移动旧纹理导致的 1 帧跳动。
+      // Electron Windows 下 resizable:false 时，setSize 会把内部 minSize 锁到旧尺寸导致拒绝缩小；
+      // 先重置 minSize(1,1) 再调用 setSize（Win32 SWP_NOMOVE），既能自由缩大缩小又保持左上角零跳动。
+      b.win.setMinimumSize(1, 1);
       b.win.setSize(res.bounds.width, res.bounds.height);
     }
     if (moved || resized || zoomChanged || reset) {
