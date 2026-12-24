@@ -34,7 +34,7 @@
 | --- | --- | --- | --- | --- |
 | `src/win32.js` | 扩展 | 主进程 | 新增 `enumVisibleWindows({ excludeHwnds })`，沿 Win32 Z 序枚举当前所有可见、非最小化、非 cloaked 顶层窗口的 DWM 物理矩形与类名 | 既有 `koffi`（纯同步 `GetTopWindow` + `GetWindow(GW_HWNDNEXT)`，无 FFI 回调生命周期风险） |
 | `src/snip-geom.js` | 新增 | 主进程/渲染共用 | 纯函数几何模块：显示器裁剪与本地窗口列表生成、Z 序窗口命中检测、自由拉框规范化、8 向选区微调与拖动平移、键盘 1px/10px 微调、像素放大镜避让定位、悬浮操作栏智能定位、RGB/HEX 格式化 | 零依赖纯函数，支持直接 Node 单元测试 |
-| `src/snip-manager.js` | 新增 | 主进程 | 多屏截图会话生命周期管理：防重入、并发按物理分辨率抓取所有屏幕并保存原始 `nativeImage`、同步采集 Win32 窗口列表换算 DIP、按屏创建定格无边框选区窗、多屏焦点无缝跟手、收到操作后无损裁剪并分发至贴图/剪贴板/存盘 | 工厂函数 `createSnipManager({ BrowserWindow, screen, desktopCapturer, clipboard, win32, shotGeom, snipGeom, pinManager, snipHtmlPath, saveShotImage, notifySavedShot, notify })` |
+| `src/snip-manager.js` | 新增 | 主进程 | 多屏截图会话生命周期管理：防重入、并发按物理分辨率抓取所有屏幕并保存原始 `nativeImage`、同步采集 Win32 窗口列表换算 DIP、按屏创建定格无边框选区窗、多屏焦点与锁定协同、收到操作后无损裁剪并分发至贴图/剪贴板/存盘 | 工厂函数 `createSnipManager({ BrowserWindow, screen, desktopCapturer, clipboard, win32, shotGeom, snipGeom, pinManager, snipHtmlPath, saveShotImage, notifySavedShot, notify, getWindowFilterHwnds })` |
 | `snip/snip.html` + `snip/snip.css` + `snip/snip.js` | 新增 | 渲染进程 | 单屏定格选区交互视图：绘制高清定格底图、暗色遮罩与高亮镂空选区、窗口吸附边界、8 向微调手柄、11×11 像素放大镜与取色、悬浮操作栏、键盘与右键状态机 | `electron` IPC + `../src/snip-geom` |
 | `src/canvas-store.js` | 扩展 | 主进程 | 新增 `assets/<id>.png` 资产存储、`generateImageId`、`defaultImageTitle`、`saveImageAsset`、`getAssetPath`、`saveImagePin`、`listPinnedCanvases`；`saveBoardMeta` 保留既有 `bg` 字段；`deleteCanvas` 同步清理资产文件 | 既有工厂 `createCanvasStore({ baseDir })` |
 | `src/board-geom.js` | 扩展 | 主进程 | 新增图片贴图专用边界常量与等比缩放纯函数：`effectiveImageMinZoom`、`clampImageZoom`、`computeAspectResizeResult`、`initialImagePinBounds`、`computeTextCardLayout`；扩展 `computeZoomBounds` 支持 `kind: 'image'` | 零依赖纯函数 |
@@ -77,14 +77,17 @@
   4. **类名黑名单**：读取 `className = GetClassNameW(hwnd)`；若命中桌面背景壳与系统隐形输入遮罩黑名单 `{'Progman', 'WorkerW', 'EdgeUiInputTopWndClass', 'DummyDwmListenerWindow', 'ApplicationFrameInputSinkWindow'}` 则跳过（**明确保留**任务栏 `Shell_TrayWnd` 与副屏任务栏 `Shell_SecondaryTrayWnd`，便于用户直接吸附截取任务栏）；
   5. **扩展样式判定**：读取 `exStyle = GetWindowLongW(hwnd, -20)`：
      - 若含 `WS_EX_TRANSPARENT`（`0x00000020`）：一律跳过（鼠标穿透窗不参与吸附）；
-     - 若含 `WS_EX_TOOLWINDOW`（`0x00000080`）：仅当 `hwnd` 命中 `includeHwnds`（本应用当前可见且非穿透的白板/贴图，因它们以 `type: 'toolbar'` 创建必然带 `WS_EX_TOOLWINDOW`）**或**该窗口具有非空标题（`GetWindowTextW` 长度 > 0）时保留；其余无标题系统工具浮窗一律跳过；
+     - 若含 `WS_EX_TOOLWINDOW`（`0x00000080`）：仅当满足以下三者之一时保留，其余无标题系统工具浮窗一律跳过：
+       - `className === 'Shell_TrayWnd' || className === 'Shell_SecondaryTrayWnd'`（Windows 主/副屏任务栏本身带 `WS_EX_TOOLWINDOW` 且无标题，必须显式放行）；
+       - `hwnd` 命中 `includeHwnds`（本应用当前可见且非穿透的白板/贴图，因它们以 `type: 'toolbar'` 创建必然带 `WS_EX_TOOLWINDOW`）；
+       - 该窗口具有非空标题（`GetWindowTextW` 长度 > 0）。
   6. **有效可见矩形**：读取矩形优先 `DwmGetWindowAttribute(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */)`，失败回退 `GetWindowRect`；仅保留 `width >= 20 && height >= 20` 的矩形；
 - 返回按 Z 序从前到后排列的数组：`Array<{ hwnd: bigint, rect: { x, y, width, height }, className: string }>`（`rect` 为 Win32 物理像素坐标）。
 
 ### 3.2 多屏抓屏与选区会话管理（`src/snip-manager.js`）
 1. **并发抓屏与防重入**：
-   - 维护单一活跃会话 `activeSession`；若已在截图中再次按快捷键，直接幂等返回。
-   - 获取 `displays = screen.getAllDisplays()`；若为空则中止并提示。
+   - 维护单一活跃会话 `activeSession`；调用 `start()` 时若 `activeSession` 已存在直接幂等返回；进入异步抓屏前**立即**创建并占位 `const session = { captures: new Map(), windows: new Map(), lockedDisplayId: null, cancelled: false }; activeSession = session;` 防止连按重入。
+   - 获取 `displays = screen.getAllDisplays()`；若为空则清理 `activeSession` 并提示。
    - 计算跨屏最大物理分辨率：
      `maxPhysW = Math.max(...displays.map(d => Math.round(d.size.width * (d.scaleFactor || 1))))`
      `maxPhysH = Math.max(...displays.map(d => Math.round(d.size.height * (d.scaleFactor || 1))))`
@@ -94,7 +97,8 @@
        - `includeHwnds`：包含 `pinManager` 当前所有 `visible && !clickThrough` 的悬浮白板与图片贴图 `hwnd`（允许用户正常悬停吸附截取桌面贴图/白板）；
      - 调用 `win32.enumVisibleWindows({ excludeHwnds, includeHwnds })` 拍下此刻可见窗口快照；
      - 将每个物理矩形经 `screen.screenToDipRect(null, w.rect)` 换算为虚拟桌面 DIP 矩形；
-     - 调用 `desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: maxPhysW, height: maxPhysH } })` 一次性按各屏 1:1 物理分辨率抓下所有显示器定格画面；
+     - 调用 `await desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: maxPhysW, height: maxPhysH } })` 一次性按各屏 1:1 物理分辨率抓下所有显示器定格画面；
+     - **`await` 返回后立即校验 `if (activeSession !== session || session.cancelled) return;`**，避免抓屏期间会话已被 `cancel()` / `before-quit` 中止却继续建窗；
      - 按 `String(s.display_id) === String(disp.id)` 匹配各显示器 `nativeImage`（找不到时按序号兜底），缓存于 `session.captures.set(disp.id, { display: disp, image })`。
 2. **每屏定格选区窗创建**：
    - 对每块显示器调用 `snipGeom.projectWindowsToDisplay(dipWindows, disp.bounds)` 生成裁剪到该显示器内的本地 DIP 窗口吸附列表（并在末尾追加一个代表整块屏幕的兜底矩形 `{ x: 0, y: 0, width: disp.bounds.width, height: disp.bounds.height }`）。
@@ -114,9 +118,10 @@
    - `win.setAlwaysOnTop(true, 'screen-saver')`；加载 `snip/snip.html`。
    - `did-finish-load` 时下发 `snip-init`：`{ displayId, displayBounds: disp.bounds, scaleFactor: disp.scaleFactor || 1, imageDataURL, imageSize: image.getSize(), windows }`。
    - **渲染就绪后同步展示**：渲染端绘制完定格底图后回发 `snip-ready`；主进程收到后先调 `win.setMinimumSize(1, 1)` 再调 `win.setBounds(disp.bounds)` 锁准位置与尺寸（防异构 DPI 屏 `resizable: false` 锁死旧 `minSize` 偏移），光标所在屏调 `win.show(); win.focus()`，其余屏调 `win.showInactive()`。
-   - **多屏协同规则**：
-     - 鼠标进入另一块屏时，该屏渲染端发 `snip-hover-display`，若当前尚无屏锁定选区（`lockedDisplayId === null`），主进程将焦点切至该屏并向其它屏发 `snip-clear-hover`；
-     - 某屏一旦进入 `dragging` 或 `selected`，发 `snip-lock-display` 锁定当前会话，其它屏进入安静暗遮罩；若该屏右键撤销回 `idle`，发 `snip-unlock-display` 恢复多屏自由切换。
+   - **多屏协同与双向锁定规则**：
+     - 鼠标进入另一块屏时，该屏渲染端发 `snip-hover-display`，若 `session.lockedDisplayId === null`，主进程将焦点切至该屏并向其它屏发 `snip-clear-hover`；
+     - 某屏进入 `dragging` 或 `selected` 时发 `snip-lock-display`：主进程置 `session.lockedDisplayId = displayId`，并向**其余所有屏**广播 `snip-lock-state` `{ locked: true }`（副屏收到后立即清除悬停框与放大镜进入安静暗遮罩态，忽略 `mousemove`/`mousedown` 严防并发第二个选区，仅保留 `Esc` 可退出整次截图）；
+     - 锁定屏右键撤销回到 `idle` 时发 `snip-unlock-display`：主进程置 `session.lockedDisplayId = null`，并向**其余所有屏**广播 `snip-lock-state` `{ locked: false }`，恢复多屏自由悬停切换。
 3. **完成裁剪与清理**：
    - 收到 `snip-action`（`{ displayId, action: 'pin' | 'copy' | 'save', rect }`）：
      1. 校验 `rect.width >= 4 && rect.height >= 4`（与前端最小选区下限统一为 4px）；
@@ -263,7 +268,7 @@ data/canvases/
 5. **剪贴板文本卡片布局 `computeTextCardLayout(rawText, workArea)`**：
    - 规范化换行并去除首尾空行，截取前 2000 字符防止极端大文本卡顿；
    - 按中英文字符视觉宽度估算最长行宽与折行后总行数，计算逻辑画布尺寸：宽钳制在 `[300, Math.min(640, workArea.width - 80)]`，高钳制在 `[150, Math.min(460, workArea.height - 80)]`；
-   - 返回 `{ canvasSize, noteItem: { id: 1, type: 'note', color: 'neutral', x: 18, y: 16, text, size: 17, rot: 0, scale: 1 } }`。
+   - 返回 `{ canvasSize, noteItem: { id: 1, type: 'note', color: 'neutral', x: 18, y: 16, text, size: 17, rot: 0, scale: 1, maxWidth: canvasSize.width - 36 } }`（通过 `noteItem.maxWidth` 透传卡片可用文本宽度，确保宽卡片与渲染/导出折行宽度严格一致，不出现右侧大片留白或纵向溢出裁切）。
 
 ### 4.3 贴图生命周期与剪贴板入口（`src/pin-manager.js`）
 1. **统一 `boards` 集合管理、元数据与实时保存分流**：
@@ -324,11 +329,13 @@ data/canvases/
      - `body[data-surface="image"] #board-bg-img`：`display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; object-fit: fill;`。
 2. **`overlay/overlay.js` & `overlay/board-shell.js`**：
    - `surfaceKind` 支持 `'window' | 'board' | 'image'`，辅助判断 `const isPinSurface = () => surfaceKind === 'board' || surfaceKind === 'image'`。
+   - **便签动态最大宽度支持（剪贴板宽文字卡片对齐）**：`overlay/overlay.js` 的 `makeNote(item)` 在 `Number.isFinite(item.maxWidth) && item.maxWidth > 0` 时设置 `div.style.maxWidth = Math.round(item.maxWidth) + 'px'`（未设置时保持 CSS 默认 `340px`，零影响既有便签）。
    - **同帧贴合防拉边闪烁**：`board-shell.js` 的 `applyStageTransform()` 中，仅当 `surfaceKind === 'board'` 且处于拉边扩纸（`(dragging && dragging.kind === 'resize') || previewShiftX !== 0 || previewShiftY !== 0`）时走 `scale(zoom) translate(previewShiftX, previewShiftY)`；`surfaceKind === 'image'` 的拉边与滚轮缩放因 `canvasSize` 恒定、`previewShift` 恒为 0，**一律走 `ResizeObserver` 驱动的同帧贴合 `scale(vw / cw, vh / ch)`**，消除拉边跨帧黑边/裁切闪烁。
    - **首版缩略图必触发**：`board-shell.js` 在 `init(data)` 时若 `data.needsInitialThumb === true`，立刻置 `thumbDirty = true`，紧接着收到的 `mode: 'view'` 触发 `onModeChanged('view') -> refreshThumbIfDirty()` 必然生成并上传首版缩略图。
    - **图片贴图清空与缩略图刷新时机**：收到 `init` 且 `surfaceKind === 'image'` 时，设置 `#board-bg-img.src = data.bgImage`，工具栏 📷 提示「导出高清贴图（底图+涂鸦，复制剪贴板并保存 PNG）· 右键=框选局部截图」，清空按钮提示「清空贴图上的涂鸦（保留原图）」；点击清空按钮清零 `items` 后立即 `save()`，并置 `thumbDirty = true` 且在 350ms 防抖后异步刷新一次纯净底图缩略图（切回 `view`/失焦/归档时亦会兜底刷新）。
    - `board-shell.js` 的 `buildThumbDataURL()` 与 `board-flush`：对 `image` 画布，**即使 `persistableCount() === 0` 也正常生成缩略图**（合成纯净底图）。
 3. **`overlay/export-canvas.js`**：
+   - `drawNote(ctx, item, colors)` 同步尊重 `item.maxWidth`：若 `Number.isFinite(item.maxWidth) && item.maxWidth > 0`，取 `maxTextW = Math.max(48, Math.round(item.maxWidth) - padX * 2)`，否则保持原默认值 `328`（确保宽文字卡片的离屏 PNG 与缩略图折行与页面 DOM 像素级一致）。
    - `renderBoardPng` 新增可选参数 `surfaceKind`、`bgImage`、`imageSize`：
      - 当 `surfaceKind === 'image' && bgImage` 时：
        - 先加载原始底图 `baseImg = await loadImage(bgImage)`；
@@ -350,11 +357,11 @@ data/canvases/
 | `pastePin` | 剪贴板贴图 | `Control+Alt+V` | `['Control+Alt+V', 'Control+Shift+Alt+V']` | **活跃（子项目 B 启用）** |
 | `history` | 历史画布库 | `Control+Alt+L` | `['Control+Alt+L']` | 预留（子项目 C 生效） |
 
-说明：`main.js` 的 `syncHotkeyBindings()` 同步更新 `trayKeys`（增加 `regionShotKey`、`pastePinKey`）与托盘 `tooltip`。
+说明：`main.js` 的冷启动 `app.whenReady()` 传给 `createTray(...)` 的初始键位对象、原生兜底菜单 `buildTrayMenu()` 以及运行期热更新回调 `syncHotkeyBindings()` 均需同步纳入 `regionShotKey` 与 `pastePinKey`（避免冷启动首次展开托盘菜单显示 `—`），并同步更新托盘 `tooltip`。
 
 ### 5.2 托盘菜单（`tray-menu/menu.html` & `main.js`）
 在顶部快捷操作区（紧邻「新建悬浮白板」）新增 2 项：
-- **区域截图**（`data-action="region-shot"`，右侧显示当前 `regionShotKey`）
+- **区域截图**（`data-action="region-shot"`，右侧显示当前 `regionShotKey`；主进程收到 `tray-action: 'region-shot'` 时在 `menuSurface.close()` 后延迟 `100ms` 再启动 `snipManager.start()`，等待 Windows DWM 完成托盘菜单透明度归 0 的画面合成，避免把刚关闭的托盘菜单截进定格图）
 - **剪贴板贴图**（`data-action="paste-pin"`，右侧显示当前 `pastePinKey`）
 - 点击「解除所有白板穿透」文案升级为「解除所有画布穿透 (N)」（同时覆盖白板与图片贴图；`menu-state` 仍沿用 `clickThroughCount` 字段完全兼容）。
 - `tray-menu/menu.html` 对缺省的 `regionShotKey`/`pastePinKey` 安全回退 `'—'`，确保既有 `test/e2e-menu.js` 全绿。
@@ -370,8 +377,9 @@ data/canvases/
 | `snip-ready` | R → M | `{ displayId }` | 渲染首帧绘制完成，通知主进程展示选区窗并聚焦光标所在屏 |
 | `snip-hover-display` | R → M | `{ displayId }` | 未锁定选区时鼠标移入该屏，主进程切换焦点并清除他屏悬停框 |
 | `snip-clear-hover` | M → R | 无 | 清除当前屏的窗口吸附高亮框与放大镜 |
-| `snip-lock-display` | R → M | `{ displayId }` | 该屏进入拉框/选中态，主进程锁定当前会话屏 |
-| `snip-unlock-display` | R → M | `{ displayId }` | 该屏右键撤销回到 `idle`，解锁多屏自由切换 |
+| `snip-lock-display` | R → M | `{ displayId }` | 该屏进入拉框/选中态，主进程记录 `lockedDisplayId` 并向其余屏广播 `snip-lock-state { locked: true }` |
+| `snip-unlock-display` | R → M | `{ displayId }` | 该屏右键撤销回到 `idle`，主进程清空 `lockedDisplayId` 并向其余屏广播 `snip-lock-state { locked: false }` |
+| `snip-lock-state` | M → R | `{ locked: boolean }` | 通知非锁定屏进入或退出安静锁定遮罩态（`locked: true` 时清空悬停框/放大镜并忽略鼠标拉框，仅保留 `Esc` 退出） |
 | `snip-copy-color` | R → M | `{ text }` | 将光标像素 `HEX`/`RGB` 色值写入剪贴板（不退出截图） |
 | `snip-action` | R → M | `{ displayId, action: 'pin' \| 'copy' \| 'save', rect: { x, y, width, height } }` | 销毁选区窗，按原物理截图无损裁剪并执行贴图/复制/保存 |
 | `snip-cancel` | R → M | 无 | 取消截图，销毁全部选区窗并释放内存抓图 |
