@@ -280,7 +280,8 @@ body[data-toolbar-tier="tiny"] #done { padding-left: 6px; padding-right: 6px; fo
 /* 白色/浅色块:内描一圈暗线,在深色工具条上看得出边界(否则白块和条对比弱、像"没有块") */
 .swatch.light { box-shadow: inset 0 0 0 1px rgba(0,0,0,.22); }
 
-/* ---------- 独立纯白悬浮白板专属样式（默认 window 模式下全部隐藏、零侵入） ---------- */
+/* ---------- 独立悬浮白板与图片贴图专属样式（默认 window 模式下全部隐藏、零侵入） ---------- */
+#board-bg-img,
 #toolbar #board-close,
 #board-hud,
 #board-drag-bar,
@@ -294,35 +295,69 @@ body[data-surface="board"] #board-surface {
   /* 纯内描边（无外伸阴影、不占 border 像素），避免 1px 坐标偏移与透明外边距吃点击 */
   box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .14);
 }
-body[data-surface="board"] #board-stage {
+body[data-surface="image"] #board-surface {
+  position: fixed; inset: 0; width: 100%; height: 100%;
+  background: transparent;
+  border-radius: 0;
+  overflow: hidden;
+}
+/* 图片贴图最上层双色内描边：不吞占内容像素，无论亮/暗壁纸或纯白/纯黑截图边缘均清晰可辨 */
+body[data-surface="image"] #board-surface::after {
+  content: '';
+  position: fixed; inset: 0;
+  pointer-events: none; z-index: 11;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .28), inset 0 0 0 2px rgba(255, 255, 255, .18);
+}
+body[data-surface="image"] #board-bg-img {
+  display: block;
+  position: absolute; inset: 0;
+  width: 100%; height: 100%;
+  pointer-events: none;
+  user-select: none;
+  object-fit: fill;
+}
+
+body[data-surface="board"] #board-stage,
+body[data-surface="image"] #board-stage {
   position: absolute; inset: auto; left: 0; top: 0;
   overflow: visible;
   transform-origin: 0 0;
   will-change: transform;
 }
 body[data-surface="board"] #canvas,
-body[data-surface="board"] #notes {
+body[data-surface="board"] #notes,
+body[data-surface="image"] #canvas,
+body[data-surface="image"] #notes {
   position: absolute; inset: 0; width: 100%; height: 100%;
   overflow: visible;
 }
 body[data-surface="board"] #app-name,
-body[data-surface="board"] #bind-badge { display: none !important; }
-body[data-surface="board"] #toolbar #board-close {
+body[data-surface="board"] #bind-badge,
+body[data-surface="image"] #app-name,
+body[data-surface="image"] #bind-badge { display: none !important; }
+body[data-surface="board"] #toolbar #board-close,
+body[data-surface="image"] #toolbar #board-close {
   display: inline-flex;
   font-size: 16px;
   color: rgba(255, 255, 255, .82);
 }
-body[data-surface="board"] #toolbar #board-close:hover {
+body[data-surface="board"] #toolbar #board-close:hover,
+body[data-surface="image"] #toolbar #board-close:hover {
   background: rgba(229, 72, 77, .88);
   color: #fff;
 }
-body[data-surface="board"].view #board-surface { cursor: grab; }
+body[data-surface="board"].view #board-surface,
+body[data-surface="image"].view #board-surface { cursor: grab; }
 body[data-surface="board"].board-dragging #board-surface,
-body[data-surface="board"].board-dragging #canvas { cursor: grabbing !important; }
-body[data-surface="board"].draw.board-space-drag #canvas { cursor: grab !important; }
+body[data-surface="board"].board-dragging #canvas,
+body[data-surface="image"].board-dragging #board-surface,
+body[data-surface="image"].board-dragging #canvas { cursor: grabbing !important; }
+body[data-surface="board"].draw.board-space-drag #canvas,
+body[data-surface="image"].draw.board-space-drag #canvas { cursor: grab !important; }
 
-/* 查看态/涂鸦态通用的白板轻提示胶囊（缩放比例、透明度） */
-body[data-surface="board"] #board-hud {
+/* 查看态/涂鸦态通用的轻提示胶囊（缩放比例、透明度） */
+body[data-surface="board"] #board-hud,
+body[data-surface="image"] #board-hud {
   display: block;
   position: fixed; top: 12px; left: 50%; transform: translateX(-50%);
   pointer-events: none; z-index: 16;
@@ -332,23 +367,28 @@ body[data-surface="board"] #board-hud {
   border: 1px solid rgba(255, 255, 255, .1);
   opacity: 0; transition: opacity .16s ease;
 }
-body[data-surface="board"] #board-hud.show { opacity: .95; }
+body[data-surface="board"] #board-hud.show,
+body[data-surface="image"] #board-hud.show { opacity: .95; }
 
-/* 涂鸦态顶部隐形拖动条（方便随时挪动白板，工具栏 z-index 更高不遮挡按钮） */
-body[data-surface="board"].draw #board-drag-bar {
+/* 涂鸦态顶部隐形拖动条（方便随时挪动画布，工具栏 z-index 更高不遮挡按钮） */
+body[data-surface="board"].draw #board-drag-bar,
+body[data-surface="image"].draw #board-drag-bar {
   display: block;
   position: fixed; top: 0; left: 10px; right: 10px; height: 10px;
   z-index: 10; cursor: grab;
 }
-body[data-surface="board"].draw #board-drag-bar:active { cursor: grabbing; }
+body[data-surface="board"].draw #board-drag-bar:active,
+body[data-surface="image"].draw #board-drag-bar:active { cursor: grabbing; }
 
-/* 八方向拉边扩纸热区：查看态 8px、涂鸦态 6px */
-body[data-surface="board"] #board-resize-handles {
+/* 八方向拉边热区：查看态 8px、涂鸦态 6px（白板扩纸、图片贴图等比缩放） */
+body[data-surface="board"] #board-resize-handles,
+body[data-surface="image"] #board-resize-handles {
   display: block;
   position: fixed; inset: 0; pointer-events: none; z-index: 12;
   --rz-edge: 8px; --rz-corner: 12px;
 }
-body[data-surface="board"].draw #board-resize-handles {
+body[data-surface="board"].draw #board-resize-handles,
+body[data-surface="image"].draw #board-resize-handles {
   --rz-edge: 6px; --rz-corner: 10px;
 }
 #board-resize-handles .rz { position: absolute; pointer-events: auto; }
