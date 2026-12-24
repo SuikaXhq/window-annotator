@@ -146,7 +146,7 @@
   - 居中数字 `<text class="step-label" x=x y=y text-anchor="middle" dominant-baseline="central" font-family="'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif" font-weight="700" font-size=fontSize fill=textColor stroke="none">`：
     - 字号按位数自适应：1 位数 `radius * 1.05`、2 位数 `radius * 0.88`、3 位数 `radius * 0.72`；
     - 高对比度自动配色：按 sRGB 相对亮度计算底色 `col`，亮度 `> 0.72`（如 `white` 或浅色吸管色）时 `textColor = '#18181b'`、`ringStroke = 'rgba(24,24,27,0.45)'`；其余颜色 `textColor = '#ffffff'`、`ringStroke = '#ffffff'`。
-- **交互**：单击画布即落一枚气泡；按住拖动可在松手前微调圆心位置；选中态使用二级条 `#sel-actions` 的 `−` / `<input id="step-num-input">` / `+` 控件调整该气泡数字（范围 `1 ~ 999`）；在 `select` 模式下双击画布上的气泡会直接聚焦并全选 `#step-num-input`（严禁使用 Electron 不支持的 `window.prompt()`），按 `Enter` 或失焦提交变更（非数字回退原值，变更压入 `update` 事务），按 `Esc` 放弃本次数字编辑并失焦。
+- **交互**：单击画布即落一枚气泡；按住拖动可在松手前微调圆心位置；选中态使用二级条 `#sel-actions` 的 `−` / `<input id="step-num-input">` / `+` 控件调整该气泡数字（范围 `1 ~ 999`）；在 `select` 模式下双击画布上的气泡会直接聚焦并全选 `#step-num-input`（严禁使用 Electron 不支持的 `window.prompt()`）。因 `overlay.css` 全局声明了 `* { user-select: none; }`，`#step-num-input` 必须显式设置 `user-select: text;`；按 `Enter` 或失焦提交变更（非数字回退原值，变更压入 `update` 事务），按 `Esc` 须 `e.stopPropagation()` 放弃本次数字修改并 `blur()`；切回 `view` 模式或白板 `onForceFlush` 冲刷前须先触发失焦提交正在编辑中的 `#step-num-input`。
 
 #### (6) `note`（文字便签 — 增强）
 - **结构**：`{ id, type: 'note', style?, color, x, y, text, rot, size, maxWidth?, roff0?, scale? }`
@@ -208,14 +208,15 @@
    - **`select` 工具（`body.draw.tool-select`）**：
      - `#selection-svg` 启用 `pointer-events: auto` 并置于 `#notes` 之上，由 `WASelectionLayer` 统一接管左键点选、拖移、控制柄拖拽、双击（双击便签进编辑态、双击序号气泡聚焦 `#step-num-input`）与悬停动态光标（`move` / `nwse-resize` / `nesw-resize` / `ns-resize` / `ew-resize` / `default`）；
      - `body.draw.tool-select .note:not(.editing), body.draw.tool-select .loupe` 设为 `pointer-events: none`，并隐藏旧红框 `.note.sel` 样式（统一由蓝色 `#selection-svg` 选框呈现，彻底消灭红蓝双选框打架）；
-     - 当进入便签内联文字编辑态（`body.editing-note`）或激活框选区域截图（`body.region-shot-armed`，右键 📷 触发，松手/取消移除）时，通过 CSS 将 `#selection-svg` 设为 `pointer-events: none`，保证便签光标选字以及右键 📷 框选截图畅通无阻；
+     - 当进入便签内联文字编辑态（`body.editing-note`）或激活框选区域截图（`body.region-shot-armed`，右键 📷 触发，松手/取消移除）时，**必须使用高特异性选择器** `body.draw.tool-select.editing-note #selection-svg, body.draw.tool-select.region-shot-armed #selection-svg { pointer-events: none; }`（确保特异性 `(1,4,1)` 严格高于 `body.draw.tool-select #selection-svg` 的 `(1,3,1)`，不被覆盖），保证便签光标选字与右键 📷 框选截图畅通无阻；
      - **`svg`（`#canvas`）`mousedown` 工具显式分发防误建**：在 `svg` 的 `mousedown` 监听中，先处理 `regionShotArm`，随后若 `tool === 'select'` 直接 `return`，并仅在 `tool === 'pen'` 时进入自由笔迹创建分支（严禁无条件 `else` 兜底），彻底杜绝 `body.editing-note` 时点击画布空白处失焦穿透创建非法 `type: 'select'` 对象。
    - **Space 抓手拖动白板兼容**：当 `boardShell.isSpaceDragging()` 为真时，`WASelectionLayer` 与 `svg` 均立即放行不拦截，让捕获阶段的 `surfaceEl` 顺利拖移白板/贴图；`overlay.css` 的 `.board-dragging` 与 `.board-space-drag` 光标规则同步包含 `#selection-svg` 以保持 `grab`/`grabbing` 视觉一致。
 3. **统一右键快捷删除**：
    - 将画布 `contextmenu` 监听统一挂在 `#stamps`/`#canvas`/`#notes`/`#selection-svg` 的共同父容器 `#board-stage` 上，同时移除原 `bindNote`、`bindLoupe`、`svg` 上分散的 `contextmenu` 监听；
    - 在 `mode === 'draw'` 且当前未在文本输入编辑态（非 `.note.editing` 且非 `INPUT`/`TEXTAREA`）下触发时，直接调用 `WADrawGeom.hitTestItems` 按鼠标逻辑坐标判定顶层命中对象（覆盖 `pointer-events: none` 的 `stamp`、`select` 模式下的 `#selection-svg` 以及 `step`/`clean arrow`/`note`/`loupe` 全部类型）；命中即删除并压入 `del` 事务。
-4. **`mode` 切换保留工具类**：
-   - 改造 `overlay.js` 的 `ipcRenderer.on('mode', ...)`：不再粗暴覆写抹掉 `tool-*` 类，而是通过 `syncBodyClasses()` 统一维护 `view|draw`、`has-items`、`tool-select`、`tool-note`、`tool-eraser`、`editing-note`；切回 `view` 时显式清空 `selectionLayer.clear()` 并关闭二级条选中区。
+4. **`mode` 切换增量维护 `body` 类（绝不整串覆写）**：
+   - 改造 `overlay.js` 的 `ipcRenderer.on('mode', ...)`：严禁再执行 `document.body.className = ...` 整串覆写（以免抹掉 `board-shell.js` 维护的 `board-dragging`/`board-space-drag` 或 `shooting`），改由 `syncBodyClasses()` 使用 `document.body.classList.toggle(...)` 增量维护受控类（`view`、`draw`、`has-items`、`tool-select`、`tool-note`、`tool-eraser`、`editing-note`、`region-shot-armed`）；
+   - 切回 `view` 模式时同步重置 `regionShotArm = false`（移除 `region-shot-armed` 并复原光标）、提交并失焦编辑中的便签与 `#step-num-input`、清空 `selectionLayer.clear()` 并关闭二级条选中区。
 
 ### 4.3 坐标系与滚动偏移一致性
 
@@ -281,8 +282,8 @@
 
 - **方向键微调**：选中态（非编辑便签）按 `↑ ↓ ← →` 平移 `1px`，按 `Shift + 方向键` 平移 `10px`，压入带 `mergeKey: 'nudge:' + id` 的 `update` 事务（400ms 内同对象连续微调自动合并为 1 条撤销步）。
 - **删除**：按 `Delete` / `Backspace`（非编辑便签）或点击二级条删除按钮，删除选中对象并清除选中态。
-- **退出层次（`Esc`）**：编辑便签中 → 提交并退出编辑；存在选中对象 → 首次 `Esc` 清除选中态（保留涂鸦模式）；无选中对象 → 正常发送 `exit-draw` 退出涂鸦模式。（注：普通绘图工具画完图形后**不自动选中**，保持单次 `Esc` 即可退出涂鸦的原有直觉与测试兼容。）
-- **选框与按钮联动刷新**：凡触发 Undo、Redo、白板扩纸（`shiftAllItems`）、白板/贴图缩放（`onZoomChanged`）、窗口 `applyRegions` 或对象被删除时，必须同步调用 `selectionLayer.refresh()`（若选中对象已不存在则自动清除）与 `syncHistoryButtons()`。
+- **退出层次（`Esc`）**：编辑便签或 `#step-num-input` 中 → 退出本次编辑；`regionShotArm === true` → 取消框选截图并移除 `region-shot-armed` 复原光标；存在选中对象 → 首次 `Esc` 清除选中态（保留涂鸦模式）；无选中对象 → 正常发送 `exit-draw` 退出涂鸦模式。（注：普通绘图工具画完图形后**不自动选中**，保持单次 `Esc` 即可退出涂鸦的原有直觉与测试兼容。）
+- **选框与按钮联动刷新**：凡触发 Undo、Redo、白板扩纸（`shiftAllItems`）、白板/贴图缩放（`onZoomChanged`）、窗口 `applyRegions`、`wheelMode === 'zoom'` 单对象滚轮缩放、便签悬停滚轮改字号或对象被删除时，必须同步调用 `selectionLayer.refresh()`（若选中对象已不存在则自动清除）与 `syncHistoryButtons()`。
 
 ---
 
@@ -296,14 +297,14 @@
    - 新增 **2 个高频入口**：
      - `select`（选择工具，位于 `#wheel-mode` 之后、`pen` 之前，线性指针 SVG 图标，`title="选择与编辑 (V)"`）；
      - `redo`（重做按钮，位于 `#undo` 右侧，线性向右弯箭头 SVG 图标，`title="重做 (Ctrl+Y / Ctrl+Shift+Z)"`）。
-   - **分档阈值与像素核算**：`applyToolbarTier()` 使用 **`720 / 595 / 355`** 断点（`width >= 720 ? 'wide' : width >= 595 ? 'medium' : width >= 355 ? 'narrow' : 'tiny'`），并在 `init` 更新完 `surfaceKind` 后主动补调一次 `applyToolbarTier()`（确保 `< 355px` 独立贴图首载即正确收拢 `#wheel-mode`），严格满足测试点 `900=wide`、`600=medium`、`420=narrow`、`320=tiny` 且全宽零溢出：
+   - **分档阈值与像素核算**：`applyToolbarTier()` 使用 **`860 / 595 / 355`** 断点（`width >= 860 ? 'wide' : width >= 595 ? 'medium' : width >= 355 ? 'narrow' : 'tiny'`），并在 `init` 更新完 `surfaceKind` 后主动补调一次 `applyToolbarTier()`（确保 `< 355px` 独立贴图首载即正确收拢 `#wheel-mode`），严格满足测试点 `900=wide`、`600=medium`、`420=narrow`、`320=tiny` 且全宽零溢出：
 
 | 档位 | 视口宽度 | 主条可见项 | 按钮/色块规格 | 实算最大主条宽（`window` / 含 `×` 白板） | `e2e-responsive-toolbar.js` 校验 |
 | --- | --- | --- | --- | :---: | --- |
-| `wide` | `≥ 720px` | 全部主条项（含 `appName`、`select`、原 8 工具、`colors`、`eyedropper`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `30px`，色块 `16px` | `~660px` / `~692px` | 900px `fits = true`，`appNameVisible = true`，`!moreVisible` |
-| `medium` | `595 ~ 719px` | 隐藏 `appName`，保留 `select` + 原 8 工具 + `colors` + `eyedropper` + `shot` + `undo` + `redo` + `clear` + `done` | 按钮 `24px`，色块 `13px`，`#colors` gap `2px`，`#done` padding `0 7px`、`font-size: 12.5px` | `~547px` / `~572px`（含吸管自定义色块 `~587px < 595px`） | 600px `fits = true`，`!appNameVisible` |
-| `narrow` | `355 ~ 594px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect,hl,note,eraser`) + `undo` + `more-toggle` + `done`（`redo`、`ruler`、`loupe`、`colors`、`eyedropper`、`shot`、`clear` 收进 `#more-panel`） | 按钮 `25px` | `~309px` / `~335px`（`< 355px`） | 420px `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
-| `tiny` | `< 355px` | 同 `narrow`（独立白板/贴图在 `tiny` 档顺手将 `wheel-mode` 收入 `#more-panel` 给 `#board-close` 腾出空间） | 按钮 `24px`，`done` padding `0 6px`、`font-size: 12px` | `~292px` / `~292px`（`< 320px`） | 320px `fits = true`，`coreVisible & undo & done` 全绿 |
+| `wide` | `≥ 860px` | 全部主条项（含 `appName`、`select`、原 8 工具、`colors`、`eyedropper`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `28px`，`gap: 2px`，色块 `16px`，`#app-name` `max-width: 96px` | `~703~801px`（含吸管 8 色 `≤ 822px < 860px`） / `~733px`（含 8 色 `≤ 754px`） | 900px `fits = true`，`appNameVisible = true`，`!moreVisible` |
+| `medium` | `595 ~ 859px` | 隐藏 `appName`，保留 `select` + 原 8 工具 + `colors` + `eyedropper` + `shot` + `undo` + `redo` + `clear` + `done` | 按钮 `24px`（`svg.ic` `15px`），色块 `13px`，`#colors` gap `2px`，`#done` padding `0 7px`、`font-size: 12.5px` | `~547px` / `~572px`（含吸管 8 色 `~587px < 595px`） | 600px `fits = true`，`!appNameVisible` |
+| `narrow` | `355 ~ 594px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect,hl,note,eraser`) + `undo` + `more-toggle` + `done`（`redo`、`ruler`、`loupe`、`colors`、`eyedropper`、`shot`、`clear` 收进 `#more-panel`） | 按钮 `25px` | `~314px` / `~340px`（`< 355px`） | 420px `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
+| `tiny` | `< 355px` | 同 `narrow`（独立白板/贴图在 `tiny` 档顺手将 `wheel-mode` 收入 `#more-panel` 给 `#board-close` 腾出空间） | 按钮 `24px`（`svg.ic` `15px`），`done` padding `0 6px`、`font-size: 12px` | `~294px` / `~294px`（`< 320px`） | 320px `fits = true`，`coreVisible & undo & done` 全绿 |
 
 2. **二级属性条 `#sub-toolbar`（位于主条下方 `top: 58px` 居中，独立胶囊，不计入 `#toolbar` 宽度）**：
    - 采用与 `#toolbar` 一致的暗色液态玻璃质感（高 `32px`，圆角胶囊，`z-index: 17`；`#more-panel` 位于 `top: 58px; z-index: 20` 打开时平滑盖在 `#sub-toolbar` 之上不互挡；`#ink-badge` 移至 `top: 96px` 避让）。
@@ -334,12 +335,12 @@ const editingText = !!(el && (el.isContentEditable || el.tagName === 'INPUT' || 
 | --- | --- | --- |
 | `1` ~ `8` | `pen`, `arrow`, `rect`, `hl`, `note`, `eraser`, `ruler`, `loupe` | **100% 保持原顺序**（`7` 必须为 `ruler`，兼容 `browser-itemzoom.cjs`）；需校验 `!e.ctrlKey && !e.metaKey && !e.altKey` |
 | `V` / `L` / `O` / `N` | `select` / `line` / `ellipse` / `step` | 必须校验 `!e.ctrlKey && !e.metaKey && !e.altKey`（不拦截 `Ctrl+V` 等组合键） |
-| `Ctrl+Shift+Z` / `Ctrl+Y` | 重做（Redo） | **`Ctrl+Shift+Z` 必须排在 `Ctrl+Z` 之前判断**，执行 `e.preventDefault()` |
-| `Ctrl+Z` | 撤销（Undo） | 仅 `!e.shiftKey && !e.altKey` 时生效，执行 `e.preventDefault()`；编辑便签放行原生撤销 |
-| `Ctrl+V` | 画布内粘贴图片贴片或文本便签 | 忽略 `e.repeat`（防长按连续写盘），执行 `e.preventDefault()`；编辑便签放行原生文本粘贴 |
-| `Delete` / `Backspace` | 删除当前选中对象 | 仅选中态且非编辑便签生效 |
-| `↑ ↓ ← →` / `Shift+方向键` | 选中对象微调 `1px` / `10px` | 仅选中态且非编辑便签生效，执行 `e.preventDefault()` |
-| `Esc` | 退出便签编辑 → 取消对象选中 → 退出涂鸦模式 | 逐级递进 |
+| `Ctrl+Shift+Z` / `Ctrl+Y` | 重做（Redo） | 需校验 `!e.altKey`，**`Ctrl+Shift+Z` 必须排在 `Ctrl+Z` 之前判断**，执行 `e.preventDefault()` |
+| `Ctrl+Z` | 撤销（Undo） | 仅 `!e.shiftKey && !e.altKey` 时生效，执行 `e.preventDefault()`；编辑便签或数字框放行原生撤销 |
+| `Ctrl+V` | 画布内粘贴图片贴片或文本便签 | 需校验 `!e.altKey` 并忽略 `e.repeat`（防长按连续写盘或与全局 `Ctrl+Alt+V` 串扰），执行 `e.preventDefault()`；文本输入态放行原生粘贴 |
+| `Delete` / `Backspace` | 删除当前选中对象 | 仅选中态且 `!editingText` 生效 |
+| `↑ ↓ ← →` / `Shift+方向键` | 选中对象微调 `1px` / `10px` | 仅选中态且 `!editingText` 生效，执行 `e.preventDefault()` |
+| `Esc` | 退出文本编辑 → 取消框选截图 → 取消对象选中 → 退出涂鸦模式 | 逐级递进 |
 
 > 注：滚轮切工具模式（`wheelMode === 'tool'`）按扩充工具序 `['select', 'pen', 'line', 'arrow', 'rect', 'ellipse', 'hl', 'note', 'step', 'eraser', 'ruler', 'loupe']` 循环；数字键 `1~8` 走独立常量 `NUMBER_TOOLS` 永不偏移。
 
@@ -423,7 +424,7 @@ const history = createHistory({ maxSteps: 100 });
    - R → M：`draw-style-changed` `{ style }` → 校验为 `'clean' | 'sketch'` 后调用 `settings.set('drawStyle', style)`，并向所有已加载的 `overlays` 与 `boards` 广播 M → R `draw-style-updated` `{ style }`。
 2. **画布内粘贴（`Ctrl+V`）**：
    - R → M：`canvas-paste-request` `{ requestId, pointer, canvasSize }`
-     - 渲染层仅在 `mode === 'draw'`、非 `e.repeat` 且焦点不在 `isContentEditable` 便签内时拦截 `Ctrl+V` 并发送请求；
+     - 渲染层仅在 `mode === 'draw'`、非 `e.repeat`、`!e.altKey` 且 `!isTextInputActive()`（对齐 §6.2 统一输入守卫，避免聚焦 `#step-num-input` 或编辑便签时被劫持）时拦截 `Ctrl+V` 并发送请求；
      - `pointer`（最近一次画布内鼠标位置，未记录则为 `null`）与 `canvasSize` **均统一为逻辑画布坐标**（独立白板/贴图先经 `toCanvasPt` 转换并取 `boardShell.getCanvasSize()`；窗口标注取视口坐标与 `{ width: innerWidth, height: innerHeight }`）。
    - M 处理（`handleCanvasPaste(sender, payload)`）：
      - 识别发送者窗口（`overlayOf(sender)` 或 `pinManager.findBySender(sender)`），取该窗口所在显示器的 `scaleFactor`（默认 `1`）；
