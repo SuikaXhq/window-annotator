@@ -16,6 +16,9 @@
     let ipcBound = false;
     let domBound = false;
 
+    let surfaceKind = 'board'; // 'board' | 'image'
+    let bgImage = null;
+    let imageSize = null;
     let canvasSize = { width: 560, height: 400 };
     let zoom = 1;
     let previewShiftX = 0;
@@ -32,6 +35,7 @@
     let hudTimer = null;
     let thumbDirty = false;
     let thumbBusy = false;
+    let thumbRefreshTimer = null;
 
     function showHud(text) {
       if (!hudEl) return;
@@ -41,9 +45,10 @@
       hudTimer = setTimeout(() => hudEl.classList.remove('show'), 950);
     }
 
-    // 同帧贴合视口缩放：非拉边拖拽时，直接按当前真实视口宽高 / 逻辑纸面宽高计算 CSS scale。
-    // 这样当主进程 setBounds 改变 OS 窗口尺寸时，ResizeObserver 在该帧 paint 前瞬间同步对齐，
-    // 彻底消除“IPC 早到或晚到 1 帧导致的先缩内容后缩窗口（或反向）双帧跳动”。
+    // 同帧贴合视口缩放：
+    // - 白板扩纸拉边期间走 scale(zoom) translate(previewShiftX, previewShiftY)；
+    // - 其余情况（含图片贴图的拉边等比缩放与滚轮缩放，因 canvasSize 恒定）一律按真实视口宽高 / 逻辑纸面宽高同帧贴合，
+    //   彻底消除跨进程 IPC 晚到 1 帧造成的黑边/裁切双帧跳动。
     function applyStageTransform() {
       if (!stageEl) return;
       const cw = Math.max(1, canvasSize.width || 560);
@@ -51,8 +56,9 @@
       stageEl.style.width = cw + 'px';
       stageEl.style.height = ch + 'px';
 
-      const isResizing = (dragging && dragging.kind === 'resize') || previewShiftX !== 0 || previewShiftY !== 0;
-      if (isResizing) {
+      const isBoardPaperResize = surfaceKind === 'board'
+        && ((dragging && dragging.kind === 'resize') || previewShiftX !== 0 || previewShiftY !== 0);
+      if (isBoardPaperResize) {
         stageEl.style.transform = `scale(${zoom}) translate(${previewShiftX}px, ${previewShiftY}px)`;
       } else {
         const vw = window.innerWidth;
@@ -113,12 +119,21 @@
       return (state.items || []).filter((it) => it && it.type !== 'loupe').length;
     }
 
-    async function buildThumbDataURL() {
-      if (!window.WAExportCanvas || persistableCount() === 0) return null;
+    function hasRenderableContent(customItems) {
+      if (surfaceKind === 'image' && bgImage) return true;
+      if (Array.isArray(customItems)) return customItems.length > 0;
+      return persistableCount() > 0;
+    }
+
+    async function buildThumbDataURL(customItems) {
+      if (!window.WAExportCanvas || !hasRenderableContent(customItems)) return null;
       const state = host.getState();
       return window.WAExportCanvas.renderThumbnail({
+        surfaceKind,
+        bgImage,
+        imageSize,
         canvasSize,
-        items: state.items,
+        items: Array.isArray(customItems) ? customItems : state.items,
         hlLayer: state.hlLayer,
         inkLayer: state.inkLayer,
         colors: state.colors,
@@ -127,7 +142,7 @@
 
     async function refreshThumbIfDirty() {
       if (!active || !thumbDirty || thumbBusy) return;
-      if (persistableCount() === 0) {
+      if (!hasRenderableContent()) {
         thumbDirty = false;
         return;
       }
@@ -143,12 +158,25 @@
       }
     }
 
+    function scheduleThumbRefresh(delay = 350) {
+      if (!active) return;
+      thumbDirty = true;
+      clearTimeout(thumbRefreshTimer);
+      thumbRefreshTimer = setTimeout(() => {
+        thumbRefreshTimer = null;
+        void refreshThumbIfDirty();
+      }, delay);
+    }
+
     async function exportBoard(exportMode) {
       if (!active) return;
       const state = host.getState();
       try {
         if (!window.WAExportCanvas) throw new Error('导出模块未加载');
         const dataURL = await window.WAExportCanvas.renderBoardPng({
+          surfaceKind,
+          bgImage,
+          imageSize,
           canvasSize,
           items: state.items,
           hlLayer: state.hlLayer,
@@ -216,8 +244,9 @@
         let msg = '';
         if (res && res.ok) {
           const suffix = res.fallback ? '（屏幕快照）' : '';
+          const label = surfaceKind === 'image' ? '贴图' : '白板';
           if (res.mode === 'copy') msg = '已复制高清图片到剪贴板' + suffix;
-          else if (res.mode === 'save') msg = '已保存白板图片' + suffix;
+          else if (res.mode === 'save') msg = `已保存${label}图片` + suffix;
           else msg = '已复制到剪贴板并保存 PNG' + suffix;
         } else {
           msg = '导出失败' + (res && res.error ? '：' + res.error : '');
@@ -233,16 +262,9 @@
         if (!active || !payload) return;
         const flushedItems = typeof host.onForceFlush === 'function' ? host.onForceFlush() : [];
         let thumbDataURL = null;
-        if (Array.isArray(flushedItems) && flushedItems.length > 0 && window.WAExportCanvas) {
+        if (hasRenderableContent(flushedItems) && window.WAExportCanvas) {
           try {
-            const state = host.getState();
-            thumbDataURL = await window.WAExportCanvas.renderThumbnail({
-              canvasSize,
-              items: flushedItems,
-              hlLayer: state.hlLayer,
-              inkLayer: state.inkLayer,
-              colors: state.colors,
-            });
+            thumbDataURL = await buildThumbDataURL(flushedItems);
           } catch {
             thumbDataURL = null;
           }
@@ -390,9 +412,13 @@
 
     function init(data) {
       active = true;
+      surfaceKind = data && data.surfaceKind === 'image' ? 'image' : 'board';
+      bgImage = (data && data.bgImage) || null;
+      imageSize = (data && data.imageSize) ? { ...data.imageSize } : null;
       if (data && data.canvasSize) canvasSize = { ...data.canvasSize };
       if (data && Number.isFinite(data.zoom)) zoom = data.zoom;
       if (data && Number.isFinite(data.opacity)) opacity = data.opacity;
+      if (data && data.needsInitialThumb) thumbDirty = true;
       previewShiftX = 0;
       previewShiftY = 0;
       bindIpcOnce();
@@ -417,6 +443,7 @@
       init,
       onModeChanged,
       markDirty,
+      scheduleThumbRefresh,
       exportBoard,
       isSpaceDragging: () => active && spaceHeld,
       getZoom: () => zoom,

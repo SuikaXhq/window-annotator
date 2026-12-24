@@ -61,9 +61,12 @@ function createPinManager({
   function boardMetaOf(b, override = {}) {
     return {
       id: b.id,
+      kind: b.kind || 'board',
       title: b.title,
       status: override.status || 'pinned',
       createdAt: b.createdAt,
+      assetFile: b.assetFile || null,
+      imageSize: b.imageSize ? { ...b.imageSize } : null,
       canvasSize: { ...b.canvasSize },
       windowBounds: { ...b.bounds },
       zoom: b.zoom,
@@ -135,7 +138,11 @@ function createPinManager({
     if (!b) return;
     const persistable = canvasStore.filterPersistable(items);
     b.items = persistable;
-    canvasStore.saveBoard(boardMetaOf(b), persistable);
+    if (b.kind === 'image') {
+      canvasStore.saveImagePin(boardMetaOf(b), persistable);
+    } else {
+      canvasStore.saveBoard(boardMetaOf(b), persistable);
+    }
   }
 
   function saveThumb(b, dataURL) {
@@ -145,11 +152,40 @@ function createPinManager({
     return canvasStore.saveThumb(b.id, buf);
   }
 
-  // 启动白板窗口实例（新建与重启恢复共用）
+  // 主进程使用 nativeImage 快速生成 480px 首版图片贴图缩略图，确保未涂鸦直接关闭归档也有预览图。
+  function buildInitialImageThumb(img) {
+    if (!img || typeof img.getSize !== 'function' || typeof img.resize !== 'function') return null;
+    try {
+      const sz = img.getSize();
+      if (!sz || !sz.width || !sz.height) return null;
+      const maxEdge = Math.max(sz.width, sz.height);
+      if (maxEdge <= 480) return img.toPNG();
+      const ratio = 480 / maxEdge;
+      const resized = img.resize({
+        width: Math.max(1, Math.round(sz.width * ratio)),
+        height: Math.max(1, Math.round(sz.height * ratio)),
+        quality: 'good',
+      });
+      return resized && !resized.isEmpty() ? resized.toPNG() : img.toPNG();
+    } catch {
+      return null;
+    }
+  }
+
+  function defaultTextCardTitle(ts = Date.now()) {
+    const d = new Date(ts);
+    return `便签 ${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+  }
+
+  // 启动独立悬浮画布窗口实例（白板与图片贴图的新建与重启恢复共用）
   function spawnBoardWindow({
     id,
+    kind = 'board',
     title,
     createdAt,
+    assetFile = null,
+    imageSize = null,
+    bgImage = null,
     canvasSize,
     bounds,
     zoom = 1,
@@ -159,6 +195,7 @@ function createPinManager({
     items = [],
     initialMode = 'draw',
     inactive = false,
+    needsInitialThumb = false,
   }) {
     const win = new BrowserWindow({
       x: bounds.x,
@@ -188,10 +225,14 @@ function createPinManager({
 
     const b = {
       id,
+      kind: kind === 'image' ? 'image' : 'board',
       win,
       hwnd,
       title,
       createdAt,
+      assetFile,
+      imageSize: imageSize ? { ...imageSize } : null,
+      bgImage,
       canvasSize: { ...canvasSize },
       bounds: { ...bounds },
       zoom,
@@ -201,6 +242,7 @@ function createPinManager({
       mode: initialMode,
       visible: false,
       items: canvasStore.filterPersistable(items),
+      needsInitialThumb: !!needsInitialThumb,
       drag: null,
       zoomSessionTimer: null,
       metaSaveTimer: null,    // 滚轮缩放/透明防抖落盘定时器，避免高频同步写盘卡顿
@@ -216,7 +258,7 @@ function createPinManager({
       if (win.isDestroyed()) return;
       b.ready = true;
       win.webContents.send('init', {
-        surfaceKind: 'board',
+        surfaceKind: b.kind,
         boardId: b.id,
         items: b.items,
         canvasSize: b.canvasSize,
@@ -224,12 +266,16 @@ function createPinManager({
         opacity: b.opacity,
         alwaysOnTop: b.alwaysOnTop,
         clickThrough: b.clickThrough,
+        bgImage: b.bgImage,
+        imageSize: b.imageSize,
+        needsInitialThumb: b.needsInitialThumb,
       });
       win.webContents.send('mode', b.mode);
 
       const hidden = typeof isGlobalHidden === 'function' && isGlobalHidden();
       if (!hidden) {
-        if (inactive || b.mode === 'view') {
+        // 仅按 inactive 控制聚焦：重启恢复静默展示不抢焦点；用户主动新建白板/贴图均聚焦，立即可按 Ctrl+W 关闭
+        if (inactive) {
           win.showInactive();
         } else {
           win.show();
@@ -276,8 +322,10 @@ function createPinManager({
       ? boardGeom.clampBoundsToWorkArea(opts.bounds, workArea)
       : boardGeom.initialBoardBounds(cursor, workArea, existingBounds, canvasSize);
     const now = Date.now();
-    return spawnBoardWindow({
+    const initialItems = Array.isArray(opts.items) ? canvasStore.filterPersistable(opts.items) : [];
+    const b = spawnBoardWindow({
       id: canvasStore.generateBoardId(),
+      kind: 'board',
       title: opts.title || canvasStore.defaultBoardTitle(now),
       createdAt: now,
       canvasSize: { width: bounds.width, height: bounds.height },
@@ -286,13 +334,150 @@ function createPinManager({
       opacity: 1,
       alwaysOnTop: true,
       clickThrough: false,
-      items: [],
+      items: initialItems,
       initialMode: opts.initialMode || 'draw',
       inactive: !!opts.inactive,
+      needsInitialThumb: !!opts.needsInitialThumb || initialItems.length > 0,
+    });
+    if (initialItems.length > 0) saveItems(b, initialItems);
+    return b;
+  }
+
+  // 创建独立悬浮图片贴图（供区域截图原地贴图与剪贴板图片贴图共用）。
+  function createImagePin({
+    image = null,
+    pngBuffer = null,
+    canvasSize = null,
+    preferredBounds = null,
+    title = null,
+    initialMode = 'view',
+    inactive = false,
+  } = {}) {
+    if (typeof isGlobalHidden === 'function' && isGlobalHidden() && typeof onResumeVisibility === 'function') {
+      onResumeVisibility();
+    }
+    let img = image;
+    let pngBuf = pngBuffer;
+    if (!pngBuf && img && typeof img.toPNG === 'function') pngBuf = img.toPNG();
+    if (!img && pngBuf && nativeImage && typeof nativeImage.createFromBuffer === 'function') {
+      img = nativeImage.createFromBuffer(pngBuf);
+    }
+    if (!pngBuf || pngBuf.length === 0) return null;
+
+    const rawSz = img && typeof img.getSize === 'function' ? img.getSize() : null;
+    const imageSize = {
+      width: Math.max(boardGeom.IMAGE_MIN_EDGE, Math.round((rawSz && rawSz.width) || (canvasSize && canvasSize.width) || 320)),
+      height: Math.max(boardGeom.IMAGE_MIN_EDGE, Math.round((rawSz && rawSz.height) || (canvasSize && canvasSize.height) || 240)),
+    };
+    const logicSize = {
+      width: Math.max(boardGeom.IMAGE_MIN_EDGE, Math.round((canvasSize && canvasSize.width) || imageSize.width)),
+      height: Math.max(boardGeom.IMAGE_MIN_EDGE, Math.round((canvasSize && canvasSize.height) || imageSize.height)),
+    };
+
+    const workArea = preferredBounds ? workAreaForBounds(preferredBounds) : workAreaAtCursor().workArea;
+    const existingBounds = Array.from(boards.values())
+      .filter((b) => b.win && !b.win.isDestroyed())
+      .map((b) => b.bounds);
+    const { bounds, zoom } = boardGeom.initialImagePinBounds({
+      canvasSize: logicSize,
+      workArea,
+      existingBoundsList: existingBounds,
+      preferredBounds,
+    });
+
+    const now = Date.now();
+    const id = canvasStore.generateImageId();
+    const assetFile = canvasStore.saveImageAsset(id, pngBuf);
+    if (!assetFile) return null;
+
+    const pinTitle = title || canvasStore.defaultImageTitle(now);
+    const bgImage = 'data:image/png;base64,' + pngBuf.toString('base64');
+
+    // 图片贴图创建即持久化落盘元数据、空涂鸦与 480px 首版缩略图
+    canvasStore.saveImagePin({
+      id,
+      title: pinTitle,
+      status: 'pinned',
+      createdAt: now,
+      assetFile,
+      imageSize,
+      canvasSize: logicSize,
+      windowBounds: bounds,
+      zoom,
+      opacity: 1,
+      alwaysOnTop: true,
+      clickThrough: false,
+    }, []);
+    const initialThumb = buildInitialImageThumb(img);
+    if (initialThumb) canvasStore.saveThumb(id, initialThumb);
+
+    return spawnBoardWindow({
+      id,
+      kind: 'image',
+      title: pinTitle,
+      createdAt: now,
+      assetFile,
+      imageSize,
+      bgImage,
+      canvasSize: logicSize,
+      bounds,
+      zoom,
+      opacity: 1,
+      alwaysOnTop: true,
+      clickThrough: false,
+      items: [],
+      initialMode,
+      inactive,
+      needsInitialThumb: !initialThumb,
     });
   }
 
-  // 从存储恢复/重新打开指定历史白板（既供重启恢复，也直接为子项目 C 历史库复用）。
+  // 剪贴板贴图：图片优先转独立图片贴图；纯文本转自适应纯白便签卡片；为空轻通知提示。
+  function pasteFromClipboard() {
+    if (!clipboard) return null;
+    let clipImg = null;
+    try {
+      if (typeof clipboard.readImage === 'function') clipImg = clipboard.readImage();
+    } catch { clipImg = null; }
+
+    if (clipImg && typeof clipImg.isEmpty === 'function' && !clipImg.isEmpty()) {
+      const sz = clipImg.getSize();
+      const { cursor } = workAreaAtCursor();
+      let sf = 1;
+      try {
+        const disp = screen.getDisplayNearestPoint(cursor);
+        sf = (disp && disp.scaleFactor) || 1;
+      } catch { sf = 1; }
+      const canvasSize = {
+        width: Math.max(boardGeom.IMAGE_MIN_EDGE, Math.round(sz.width / sf)),
+        height: Math.max(boardGeom.IMAGE_MIN_EDGE, Math.round(sz.height / sf)),
+      };
+      return createImagePin({ image: clipImg, canvasSize, initialMode: 'view', inactive: false });
+    }
+
+    let rawText = '';
+    try {
+      if (typeof clipboard.readText === 'function') rawText = clipboard.readText() || '';
+    } catch { rawText = ''; }
+
+    if (rawText.trim()) {
+      const { workArea } = workAreaAtCursor();
+      const layout = boardGeom.computeTextCardLayout(rawText, workArea);
+      return createBoard({
+        canvasSize: layout.canvasSize,
+        items: [layout.noteItem],
+        title: defaultTextCardTitle(),
+        initialMode: 'view',
+        inactive: false,
+        needsInitialThumb: true,
+      });
+    }
+
+    safeNotify('剪贴板为空，无法贴图', '请先复制图片或文字后再使用剪贴板贴图');
+    return null;
+  }
+
+  // 从存储恢复/重新打开指定历史画布（支持 board 与 image，兼供重启恢复与子项目 C 历史库复用）。
   function openBoard(id, opts = {}) {
     const existing = boards.get(id);
     if (existing && existing.win && !existing.win.isDestroyed()) {
@@ -308,7 +493,50 @@ function createPinManager({
     }
 
     const meta = canvasStore.getCanvasMeta(id);
-    if (!meta || meta.kind !== 'board') return null;
+    if (!meta || (meta.kind !== 'board' && meta.kind !== 'image')) return null;
+
+    if (meta.kind === 'image') {
+      const assetPath = canvasStore.getAssetPath(id);
+      if (!assetPath) return null;
+      let pngBuf;
+      try { pngBuf = fs.readFileSync(assetPath); } catch { return null; }
+      if (!pngBuf || pngBuf.length === 0) return null;
+
+      const items = canvasStore.loadBoardItems(id);
+      const canvasSize = meta.canvasSize || { width: 320, height: 240 };
+      const zoom = boardGeom.clampImageZoom(meta.zoom || 1, canvasSize.width, canvasSize.height);
+      const minWin = boardGeom.effectiveImageMinWindow(canvasSize.width, canvasSize.height);
+      const winSize = boardGeom.windowSizeFromCanvas(canvasSize.width, canvasSize.height, zoom, minWin);
+      const rawBounds = meta.windowBounds
+        ? { x: meta.windowBounds.x, y: meta.windowBounds.y, width: winSize.width, height: winSize.height }
+        : { x: 200, y: 150, width: winSize.width, height: winSize.height };
+      const workArea = workAreaForBounds(rawBounds);
+      const bounds = boardGeom.positionBoundsInWorkArea(rawBounds, workArea);
+
+      if (meta.status !== 'pinned') {
+        canvasStore.saveBoardMeta(id, { status: 'pinned', windowBounds: bounds, clickThrough: false });
+      }
+
+      return spawnBoardWindow({
+        id: meta.id,
+        kind: 'image',
+        title: meta.title,
+        createdAt: meta.createdAt,
+        assetFile: meta.assetFile,
+        imageSize: meta.imageSize,
+        bgImage: 'data:image/png;base64,' + pngBuf.toString('base64'),
+        canvasSize,
+        bounds,
+        zoom,
+        opacity: Number.isFinite(meta.opacity) ? meta.opacity : 1,
+        alwaysOnTop: meta.alwaysOnTop !== false,
+        clickThrough: opts.resetClickThrough ? false : !!meta.clickThrough,
+        items,
+        initialMode: opts.initialMode || 'view',
+        inactive: opts.inactive !== undefined ? opts.inactive : true,
+      });
+    }
+
     const items = canvasStore.loadBoardItems(id);
     const canvasSize = meta.canvasSize || { ...boardGeom.DEFAULT_CANVAS };
     const zoom = boardGeom.clampZoom(meta.zoom || 1, canvasSize.width, canvasSize.height);
@@ -325,6 +553,7 @@ function createPinManager({
 
     return spawnBoardWindow({
       id: meta.id,
+      kind: 'board',
       title: meta.title,
       createdAt: meta.createdAt,
       canvasSize,
@@ -339,14 +568,24 @@ function createPinManager({
     });
   }
 
-  function restorePinnedBoards() {
-    const list = canvasStore.listPinnedBoards();
+  function restorePinnedCanvases() {
+    const list = canvasStore.listPinnedCanvases();
     const restored = [];
     for (const meta of list) {
       const b = openBoard(meta.id, { initialMode: 'view', inactive: true, resetClickThrough: true });
       if (b) restored.push(b);
     }
     return restored;
+  }
+
+  function getVisibleNonClickThroughHwnds() {
+    const out = [];
+    for (const b of boards.values()) {
+      if (b.win && !b.win.isDestroyed() && b.visible && !b.clickThrough && b.hwnd !== null && b.hwnd !== undefined) {
+        out.push(b.hwnd);
+      }
+    }
+    return out;
   }
 
   // 清理白板关联的防抖定时器与缩放会话锁
@@ -392,6 +631,7 @@ function createPinManager({
       startCursor: screen.getCursorScreenPoint(),
       startBounds: b.win.getBounds(),
       startCanvasSize: { ...b.canvasSize },
+      startZoom: b.zoom,
       lastShiftX: 0,
       lastShiftY: 0,
     };
@@ -406,6 +646,31 @@ function createPinManager({
       b.win.setBounds(nextBounds);
       return;
     }
+
+    // 图片贴图拉边走固定宽高比等比缩放；白板拉边走逻辑扩缩纸面
+    if (b.kind === 'image') {
+      const res = boardGeom.computeAspectResizeResult({
+        edge: b.drag.edge,
+        startBounds: b.drag.startBounds,
+        canvasSize: b.canvasSize,
+        startZoom: b.drag.startZoom,
+        startCursor: b.drag.startCursor,
+        curCursor,
+      });
+      b.bounds = res.bounds;
+      b.zoom = res.zoom;
+      b.win.setMinimumSize(1, 1);
+      b.win.setBounds(res.bounds);
+      b.win.webContents.send('board-geometry', {
+        canvasSize: b.canvasSize,
+        zoom: b.zoom,
+        previewShiftX: 0,
+        previewShiftY: 0,
+        showHud: true,
+      });
+      return;
+    }
+
     const res = boardGeom.computeResizeResult({
       edge: b.drag.edge,
       startBounds: b.drag.startBounds,
@@ -418,6 +683,7 @@ function createPinManager({
     b.canvasSize = res.canvasSize;
     b.drag.lastShiftX = res.shiftX;
     b.drag.lastShiftY = res.shiftY;
+    b.win.setMinimumSize(1, 1);
     b.win.setBounds(res.bounds);
     b.win.webContents.send('board-geometry', {
       canvasSize: b.canvasSize,
@@ -434,7 +700,7 @@ function createPinManager({
     b.drag = null;
     if (b.win && !b.win.isDestroyed()) {
       b.bounds = b.win.getBounds();
-      if (d.kind === 'resize') {
+      if (d.kind === 'resize' && b.kind !== 'image') {
         b.win.webContents.send('board-commit-shift', {
           shiftX: d.lastShiftX,
           shiftY: d.lastShiftY,
@@ -479,6 +745,7 @@ function createPinManager({
       nextZoom: targetZoom,
       workArea: workAreaForBounds(b.bounds),
       cursor,
+      kind: b.kind,
     });
     const moved = res.bounds.x !== b.bounds.x || res.bounds.y !== b.bounds.y;
     const resized = res.bounds.width !== b.bounds.width || res.bounds.height !== b.bounds.height;
@@ -486,9 +753,10 @@ function createPinManager({
     b.zoom = res.zoom;
     b.bounds = res.bounds;
     if (moved) {
+      // 无论 setBounds 还是 setSize，变更前统一重置 minSize(1,1) 防 Electron Windows 锁死缩小
+      b.win.setMinimumSize(1, 1);
       b.win.setBounds(res.bounds);
     } else if (resized) {
-      // Electron Windows 下 resizable:false 时，setSize 会把内部 minSize 锁到旧尺寸导致拒绝缩小；
       // 先重置 minSize(1,1) 再调用 setSize（Win32 SWP_NOMOVE），既能自由缩大缩小又保持左上角零跳动。
       b.win.setMinimumSize(1, 1);
       b.win.setSize(res.bounds.width, res.bounds.height);
@@ -537,7 +805,8 @@ function createPinManager({
     if (b.clickThrough && b.mode === 'draw') setMode(b, 'view');
     b.win.setIgnoreMouseEvents(b.clickThrough);
     if (b.clickThrough) {
-      safeNotify('白板已开启鼠标穿透', '需要再次操作时，点击右下角托盘菜单「解除所有白板穿透」即可恢复');
+      const label = b.kind === 'image' ? '贴图' : '白板';
+      safeNotify(`${label}已开启鼠标穿透`, '需要再次操作时，点击右下角托盘菜单「解除所有画布穿透」即可恢复');
     }
     canvasStore.saveBoardMeta(b.id, { clickThrough: b.clickThrough });
     emitStateChanged();
@@ -569,12 +838,13 @@ function createPinManager({
 
   function showContextMenu(b) {
     if (!b || !b.win || b.win.isDestroyed() || !Menu) return;
+    const isImg = b.kind === 'image';
     const menu = Menu.buildFromTemplate([
       { label: '进入涂鸦', click: () => setMode(b, 'draw') },
       { label: '复制图片到剪贴板', click: () => b.win.webContents.send('board-request-export', { mode: 'copy' }) },
       { label: '保存图片到文件夹', click: () => b.win.webContents.send('board-request-export', { mode: 'save' }) },
       {
-        label: '还原 100% 缩放',
+        label: isImg ? '还原 100% 原始尺寸' : '还原 100% 缩放',
         enabled: Math.abs(b.zoom - 1) > 0.001,
         click: () => wheelZoom(b, { reset: true }),
       },
@@ -589,13 +859,14 @@ function createPinManager({
 
   // ---------- 高清导出（copy / save / copy-and-save + capturePage 兜底） ----------
 
-  function saveBoardPngFile(pngBuffer) {
+  function saveBoardPngFile(pngBuffer, kind = 'board') {
     const dir = typeof shotsDir === 'function' ? shotsDir() : '.';
     fs.mkdirSync(dir, { recursive: true });
     const d = new Date();
+    const prefix = kind === 'image' ? 'PIN' : 'WB';
     const file = path.join(
       dir,
-      `WB_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.png`
+      `${prefix}_${d.getFullYear()}${p2(d.getMonth() + 1)}${p2(d.getDate())}_${p2(d.getHours())}${p2(d.getMinutes())}${p2(d.getSeconds())}.png`
     );
     fs.writeFileSync(file, pngBuffer);
     return file;
@@ -625,10 +896,11 @@ function createPinManager({
 
       let file = null;
       if (mode === 'save' || mode === 'copy-and-save') {
-        file = saveBoardPngFile(pngBuf);
+        file = saveBoardPngFile(pngBuf, b.kind);
         const dir = path.dirname(file);
+        const label = b.kind === 'image' ? '贴图' : '白板';
         safeNotify(
-          mode === 'save' ? '已保存白板图片' : '已复制高清白板图片并保存 PNG',
+          mode === 'save' ? `已保存${label}图片` : `已复制高清${label}图片并保存 PNG`,
           `已保存到：${dir}\n点击打开所在文件夹`,
           dir
         );
@@ -693,7 +965,11 @@ function createPinManager({
       const flushed = await flushBoard(b, 'archive');
       const persistable = canvasStore.filterPersistable(flushed.items);
       b.items = persistable;
-      if (persistable.length === 0) {
+      if (b.kind === 'image') {
+        // 图片贴图无论是否涂鸦均静默归档保留底图资产与缩略图
+        canvasStore.saveImagePin(boardMetaOf(b, { status: 'archived', clickThrough: false }), persistable);
+        if (flushed.thumbDataURL) saveThumb(b, flushed.thumbDataURL);
+      } else if (persistable.length === 0) {
         canvasStore.deleteCanvas(b.id);
       } else {
         canvasStore.saveBoard(boardMetaOf(b, { status: 'archived', clickThrough: false }), persistable);
@@ -707,7 +983,7 @@ function createPinManager({
     }
   }
 
-  // 在 app.on('before-quit', e) 中调用：同步检查状态机，异步冲刷全部活跃白板并保持 pinned。
+  // 在 app.on('before-quit', e) 中调用：同步检查状态机，异步冲刷全部活跃白板与贴图并保持 pinned。
   function handleBeforeQuit(event, quitFn) {
     if (quitPhase === 'flushed') return false;
     const alive = Array.from(boards.values()).filter((b) => b.win && !b.win.isDestroyed());
@@ -726,7 +1002,10 @@ function createPinManager({
         const flushed = await flushBoard(b, 'quit');
         const persistable = canvasStore.filterPersistable(flushed.items);
         b.items = persistable;
-        if (persistable.length === 0) {
+        if (b.kind === 'image') {
+          canvasStore.saveImagePin(boardMetaOf(b, { status: 'pinned', clickThrough: false }), persistable);
+          if (flushed.thumbDataURL) saveThumb(b, flushed.thumbDataURL);
+        } else if (persistable.length === 0) {
           canvasStore.deleteCanvas(b.id);
         } else {
           canvasStore.saveBoard(boardMetaOf(b, { status: 'pinned', clickThrough: false }), persistable);
@@ -760,8 +1039,13 @@ function createPinManager({
   return {
     boards,
     createBoard,
+    createImagePin,
+    pasteFromClipboard,
     openBoard,
-    restorePinnedBoards,
+    openCanvas: openBoard,
+    restorePinnedBoards: restorePinnedCanvases,
+    restorePinnedCanvases,
+    getVisibleNonClickThroughHwnds,
     findBySender,
     findByHwnd,
     setMode,

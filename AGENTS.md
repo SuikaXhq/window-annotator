@@ -66,6 +66,7 @@ Get-ChildItem test\unit-* | Sort-Object Name | ForEach-Object {
 }
 
 # 2. 核心 Electron E2E 测试
+.\node_modules\.bin\electron.cmd test\e2e-snip-pin.js
 .\node_modules\.bin\electron.cmd test\e2e-board.js
 .\node_modules\.bin\electron.cmd test\e2e-hotkeys-ui.js
 .\node_modules\.bin\electron.cmd test\e2e-menu.js

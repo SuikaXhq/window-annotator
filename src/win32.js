@@ -10,8 +10,13 @@ const RECT = koffi.struct('RECT', { left: 'long', top: 'long', right: 'long', bo
 const U32BOX = koffi.struct('U32BOX', { v: 'uint32' });
 
 const GetForegroundWindow = user32.func('int64 GetForegroundWindow()');
+const GetTopWindow = user32.func('int64 GetTopWindow(int64 hwnd)');
+const GetWindow = user32.func('int64 GetWindow(int64 hwnd, uint32 cmd)');
 const IsWindow = user32.func('bool IsWindow(int64 hwnd)');
+const IsWindowVisible = user32.func('bool IsWindowVisible(int64 hwnd)');
 const IsIconic = user32.func('bool IsIconic(int64 hwnd)');
+const GetWindowLongW = user32.func('int32 GetWindowLongW(int64 hwnd, int nIndex)');
+const GetClassNameW = user32.func('int GetClassNameW(int64 hwnd, void *buf, int max)');
 const GetWindowRect = user32.func('bool GetWindowRect(int64 hwnd, _Out_ RECT *rect)');
 const GetWindowTextW = user32.func('int GetWindowTextW(int64 hwnd, void *buf, int max)');
 const GetWindowThreadProcessId = user32.func('uint32 GetWindowThreadProcessId(int64 hwnd, _Out_ U32BOX *pid)');
@@ -21,6 +26,19 @@ const CloseHandle = kernel32.func('bool CloseHandle(int64 h)');
 const QueryFullProcessImageNameW = kernel32.func('bool QueryFullProcessImageNameW(int64 h, uint32 flags, void *buf, _Inout_ U32BOX *size)');
 // attr 9 = DWMWA_EXTENDED_FRAME_BOUNDS(可见边框,物理像素); attr 14 = DWMWA_CLOAKED(仅写 4 字节,借 RECT 当缓冲)
 const DwmGetWindowAttribute = dwmapi.func('int DwmGetWindowAttribute(int64 hwnd, uint32 attr, _Out_ RECT *pv, uint32 cb)');
+
+const GW_HWNDNEXT = 2;
+const GWL_EXSTYLE = -20;
+const WS_EX_TRANSPARENT = 0x00000020;
+const WS_EX_TOOLWINDOW = 0x00000080;
+const IGNORED_CLASSES = new Set([
+  'Progman',
+  'WorkerW',
+  'EdgeUiInputTopWndClass',
+  'DummyDwmListenerWindow',
+  'ApplicationFrameInputSinkWindow',
+]);
+const TASKBAR_CLASSES = new Set(['Shell_TrayWnd', 'Shell_SecondaryTrayWnd']);
 
 const hkey = (hwnd) => BigInt(hwnd).toString();
 const same = (a, b) => BigInt(a) === BigInt(b);
@@ -70,10 +88,79 @@ function setForegroundWindow(hwnd) {
   return SetForegroundWindow(hwnd);
 }
 
+// 沿 Win32 Z 序从顶到底枚举当前可见、非最小化、非 cloaked 的顶层窗口矩形（物理像素）。
+// 使用纯同步 GetTopWindow + GetWindow(GW_HWNDNEXT)，无需注册 FFI 回调，无生命周期泄漏风险。
+function enumVisibleWindows({ excludeHwnds = [], includeHwnds = [] } = {}) {
+  const excludeSet = new Set(
+    (Array.isArray(excludeHwnds) ? excludeHwnds : [])
+      .filter((h) => h !== null && h !== undefined)
+      .map((h) => hkey(h))
+  );
+  const includeSet = new Set(
+    (Array.isArray(includeHwnds) ? includeHwnds : [])
+      .filter((h) => h !== null && h !== undefined)
+      .map((h) => hkey(h))
+  );
+
+  const out = [];
+  const classBuf = Buffer.alloc(512);
+  const titleBuf = Buffer.alloc(512);
+  let hwnd = GetTopWindow(0);
+  let steps = 0;
+
+  while (hwnd && BigInt(hwnd) !== 0n && steps < 500) {
+    steps++;
+    const cur = hwnd;
+    hwnd = GetWindow(cur, GW_HWNDNEXT);
+
+    const key = hkey(cur);
+    if (excludeSet.has(key)) continue;
+    if (!IsWindow(cur) || !IsWindowVisible(cur) || IsIconic(cur)) continue;
+
+    // 过滤 UWP 挂起窗或位于其它虚拟桌面的窗口
+    const cloak = {};
+    if (DwmGetWindowAttribute(cur, 14, cloak, 4) === 0 && (cloak.left | 0) !== 0) continue;
+
+    // 过滤桌面背景壳与系统隐形输入遮罩类（明确保留主/副屏任务栏）
+    const cn = GetClassNameW(cur, classBuf, 256);
+    const className = cn > 0 ? classBuf.toString('utf16le', 0, cn * 2) : '';
+    if (IGNORED_CLASSES.has(className)) continue;
+
+    const exStyle = GetWindowLongW(cur, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TRANSPARENT) !== 0) continue;
+    if ((exStyle & WS_EX_TOOLWINDOW) !== 0) {
+      // 任务栏、本应用可见悬浮画布（includeHwnds）或带非空标题的工具窗放行，其余无标题系统浮窗跳过
+      const isTaskbar = TASKBAR_CLASSES.has(className);
+      const isIncluded = includeSet.has(key);
+      if (!isTaskbar && !isIncluded) {
+        const tn = GetWindowTextW(cur, titleBuf, 256);
+        if (tn <= 0) continue;
+      }
+    }
+
+    const r = {};
+    let ok = DwmGetWindowAttribute(cur, 9, r, koffi.sizeof(RECT)) === 0;
+    if (!ok) ok = GetWindowRect(cur, r);
+    if (!ok) continue;
+
+    const width = r.right - r.left;
+    const height = r.bottom - r.top;
+    if (width < 20 || height < 20) continue;
+
+    out.push({
+      hwnd: BigInt(cur),
+      rect: { x: r.left, y: r.top, width, height },
+      className,
+    });
+  }
+
+  return out;
+}
+
 // 注:曾用 WH_MOUSE_LL 低级鼠标钩子截滚轮来"估算"目标滚动量,但外挂读不到目标内部真实滚动,
 // 估算常对不齐甚至乱动(用户实测确认)。现改由 src/scroll-uia.js 走系统无障碍读"真实滚动百分比",
 // 全局滚轮钩子已废弃移除,少挂一个系统级 hook,后台更轻。
 
 module.exports = {
-  getForegroundWindow, getWindowState, getWindowInfo, setForegroundWindow, hkey, same,
+  getForegroundWindow, getWindowState, getWindowInfo, setForegroundWindow, enumVisibleWindows, hkey, same,
 };

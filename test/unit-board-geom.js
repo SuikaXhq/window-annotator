@@ -209,5 +209,126 @@ check('靠边白板缩放时不被猛拽回屏内，且始终保留最小可见�
   assert.ok(r.bounds.x + r.bounds.width >= 80, 'must stay partially visible');
 });
 
+// 7) 图片贴图等比缩放、小图保护、纯位置钳制、初始定位与文字卡片布局
+check('图片贴图极小图标（40x30 / 6x6）不被强行拉大成 180x130', () => {
+  const min40 = geom.effectiveImageMinWindow(40, 30);
+  assert.deepStrictEqual(min40, { width: 40, height: 30 });
+  const min6 = geom.effectiveImageMinWindow(6, 6);
+  assert.deepStrictEqual(min6, { width: 6, height: 6 });
+  const z40 = geom.clampImageZoom(0.5, 40, 30);
+  assert.strictEqual(z40, 1);
+  const sz = geom.windowSizeFromCanvas(40, 30, 1, min40);
+  assert.deepStrictEqual(sz, { width: 40, height: 30 });
+});
+
+check('图片贴图滚轮缩放支持 0.2x ~ 4.0x 且小图不被 keepPartiallyInWorkArea 拉大', () => {
+  const small = geom.computeZoomBounds({
+    bounds: { x: 200, y: 200, width: 40, height: 30 },
+    canvasSize: { width: 40, height: 30 },
+    nextZoom: 3.5,
+    workArea: WA,
+    kind: 'image',
+  });
+  assert.strictEqual(small.zoom, 3.5);
+  assert.strictEqual(small.bounds.width, 140);
+  assert.strictEqual(small.bounds.height, 105);
+
+  const bigDown = geom.computeZoomBounds({
+    bounds: { x: 200, y: 200, width: 1000, height: 500 },
+    canvasSize: { width: 1000, height: 500 },
+    nextZoom: 0.2,
+    workArea: WA,
+    kind: 'image',
+  });
+  assert.strictEqual(bigDown.zoom, 0.2);
+  assert.strictEqual(bigDown.bounds.width, 200);
+  assert.strictEqual(bigDown.bounds.height, 100);
+});
+
+check('positionBoundsInWorkArea 保持极端长图宽高比不被单边压扁', () => {
+  const tall = geom.positionBoundsInWorkArea({ x: 2500, y: -50, width: 300, height: 1400 }, WA);
+  assert.strictEqual(tall.width, 300);
+  assert.strictEqual(tall.height, 1400);
+  assert.ok(tall.x + tall.width <= WA.x + WA.width);
+
+  const normal = geom.positionBoundsInWorkArea({ x: -100, y: 900, width: 400, height: 300 }, WA);
+  assert.deepStrictEqual(normal, { x: 0, y: WA.height - 300, width: 400, height: 300 });
+});
+
+check('computeAspectResizeResult 单边拉动居中锚定且 canvasSize 保持不变', () => {
+  const startBounds = { x: 300, y: 200, width: 400, height: 200 };
+  const canvasSize = { width: 400, height: 200 };
+  const r = geom.computeAspectResizeResult({
+    edge: 'e',
+    startBounds,
+    canvasSize,
+    startZoom: 1,
+    startCursor: { x: 700, y: 300 },
+    curCursor: { x: 900, y: 300 }, // 宽拉到 600 -> 1.5x -> 高变 300
+  });
+  assert.strictEqual(r.zoom, 1.5);
+  assert.deepStrictEqual(r.canvasSize, canvasSize);
+  assert.strictEqual(r.shiftX, 0);
+  assert.strictEqual(r.shiftY, 0);
+  assert.strictEqual(r.bounds.x, 300);
+  assert.strictEqual(r.bounds.width, 600);
+  assert.strictEqual(r.bounds.height, 300);
+  // 垂直中心应锚定在 200 + 100 = 300 -> 新 y = 150
+  assert.strictEqual(r.bounds.y, 150);
+});
+
+check('computeAspectResizeResult 四角拉动沿对角线正交投影等比缩放并严格锚定对角', () => {
+  const startBounds = { x: 300, y: 200, width: 400, height: 200 };
+  const canvasSize = { width: 400, height: 200 };
+  const r = geom.computeAspectResizeResult({
+    edge: 'nw',
+    startBounds,
+    canvasSize,
+    startZoom: 1,
+    startCursor: { x: 300, y: 200 },
+    curCursor: { x: 100, y: 100 }, // 沿对角线放大 1.5x -> 600x300
+  });
+  assert.strictEqual(r.zoom, 1.5);
+  assert.strictEqual(r.bounds.width, 600);
+  assert.strictEqual(r.bounds.height, 300);
+  assert.strictEqual(r.bounds.x + r.bounds.width, 300 + 400);
+  assert.strictEqual(r.bounds.y + r.bounds.height, 200 + 200);
+});
+
+check('initialImagePinBounds 区分原地贴图与剪贴板超大图自动 80% 适配', () => {
+  const pinned = geom.initialImagePinBounds({
+    canvasSize: { width: 320, height: 240 },
+    workArea: WA,
+    preferredBounds: { x: 120, y: 80, width: 320, height: 240 },
+  });
+  assert.strictEqual(pinned.zoom, 1);
+  assert.deepStrictEqual(pinned.bounds, { x: 120, y: 80, width: 320, height: 240 });
+
+  const huge = geom.initialImagePinBounds({
+    canvasSize: { width: 3840, height: 2160 },
+    workArea: WA,
+    existingBoundsList: [],
+  });
+  assert.ok(huge.zoom < 1 && huge.zoom >= geom.IMAGE_MIN_ZOOM);
+  assert.ok(huge.bounds.width <= Math.ceil(WA.width * 0.8) + 1);
+  assert.ok(huge.bounds.height <= Math.ceil(WA.height * 0.8) + 1);
+});
+
+check('computeTextCardLayout 自适应尺寸、截断超长文本并透传 noteItem.maxWidth', () => {
+  const shortCard = geom.computeTextCardLayout('  你好世界  ', WA);
+  assert.ok(shortCard.canvasSize.width >= 300 && shortCard.canvasSize.width <= 640);
+  assert.ok(shortCard.canvasSize.height >= 150 && shortCard.canvasSize.height <= 460);
+  assert.strictEqual(shortCard.noteItem.text, '你好世界');
+  assert.strictEqual(shortCard.noteItem.rot, 0);
+  assert.strictEqual(shortCard.noteItem.maxWidth, shortCard.canvasSize.width - 36);
+
+  const longText = '测试文本行一二三四五六七八九十'.repeat(300);
+  const longCard = geom.computeTextCardLayout(longText, WA);
+  assert.ok(longCard.noteItem.text.length <= 2000);
+  assert.strictEqual(longCard.canvasSize.width, 640);
+  assert.strictEqual(longCard.canvasSize.height, 460);
+  assert.strictEqual(longCard.noteItem.maxWidth, 640 - 36);
+});
+
 console.log(fails === 0 ? `ALL PASS (${n})` : `${fails}/${n} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

@@ -1,0 +1,48 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<link rel="stylesheet" href="snip.css">
+</head>
+<body>
+  <canvas id="view-canvas"></canvas>
+
+  <!-- 实时像素尺寸胶囊 -->
+  <div id="size-badge" hidden></div>
+
+  <!-- 11x11 物理像素放大镜与取色面板 -->
+  <div id="magnifier" hidden>
+    <canvas id="mag-canvas" width="132" height="132"></canvas>
+    <div class="mag-info">
+      <div class="mag-row" id="mag-dim">0 × 0</div>
+      <div class="mag-row mag-color-row">
+        <span class="mag-swatch" id="mag-swatch"></span>
+        <span id="mag-color">#000000</span>
+      </div>
+      <div class="mag-hint" id="mag-hint">C 复制 · Shift 切格式</div>
+    </div>
+  </div>
+
+  <!-- 选区确认后的悬浮操作栏 -->
+  <div id="action-bar" hidden>
+    <button class="act-btn act-pin" data-action="pin" title="贴图到桌面 (Enter / 双击选区)">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M12 17v5"/><path d="M9 10.76a2 2 0 0 1-1.11 1.79l-1.78.9A2 2 0 0 0 5 15.24V16h14v-.76a2 2 0 0 0-1.11-1.79l-1.78-.9A2 2 0 0 1 15 10.76V7a1 1 0 0 1 1-1 2 2 0 0 0 0-4H8a2 2 0 0 0 0 4 1 1 0 0 1 1 1z"/></svg>
+      <span>贴图</span>
+    </button>
+    <button class="act-btn" data-action="copy" title="复制到剪贴板 (Ctrl+C)">
+      <svg class="ic" viewBox="0 0 24 24"><rect x="9" y="9" width="13" height="13" rx="2"/><path d="M5 15H4a2 2 0 0 1-2-2V4a2 2 0 0 1 2-2h9a2 2 0 0 1 2 2v1"/></svg>
+      <span>复制</span>
+    </button>
+    <button class="act-btn" data-action="save" title="保存 PNG 并复制 (Ctrl+S)">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M19 21H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h11l5 5v11a2 2 0 0 1-2 2z"/><polyline points="17 21 17 13 7 13 7 21"/><polyline points="7 3 7 8 15 8"/></svg>
+      <span>保存</span>
+    </button>
+    <span class="act-sep"></span>
+    <button class="act-btn act-cancel" data-action="cancel" title="取消截图 (Esc)">
+      <svg class="ic" viewBox="0 0 24 24"><path d="M18 6 6 18"/><path d="m6 6 12 12"/></svg>
+    </button>
+  </div>
+
+<script src="snip.js"></script>
+</body>
+</html>

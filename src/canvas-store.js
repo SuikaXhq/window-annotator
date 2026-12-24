@@ -1,6 +1,7 @@
 // 统一分片画布存储底座（工厂函数，无 Electron 依赖，支持测试目录隔离与原子写盘）。
 // 目录布局：
 //   <baseDir>/index.json         全量画布轻量元数据索引（board / image / window）
+//   <baseDir>/assets/<id>.png    图片贴图的原始高清底图 PNG
 //   <baseDir>/items/<id>.json    单画布完整矢量对象数组
 //   <baseDir>/thumbs/<id>.png    单画布自动预览缩略图
 'use strict';
@@ -19,8 +20,17 @@ function defaultBoardTitle(ts = Date.now()) {
   return `白板 ${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
 }
 
+function defaultImageTitle(ts = Date.now()) {
+  const d = new Date(ts);
+  return `贴图 ${p2(d.getMonth() + 1)}-${p2(d.getDate())} ${p2(d.getHours())}:${p2(d.getMinutes())}`;
+}
+
 function generateBoardId() {
   return `board_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
+}
+
+function generateImageId() {
+  return `img_${Date.now()}_${crypto.randomBytes(3).toString('hex')}`;
 }
 
 function windowIdOf(storeKey) {
@@ -67,6 +77,7 @@ function unlinkSafe(filePath) {
 function createCanvasStore({ baseDir } = {}) {
   if (!baseDir) throw new Error('createCanvasStore requires baseDir');
   const indexFile = path.join(baseDir, 'index.json');
+  const assetsDir = path.join(baseDir, 'assets');
   const itemsDir = path.join(baseDir, 'items');
   const thumbsDir = path.join(baseDir, 'thumbs');
 
@@ -90,6 +101,10 @@ function createCanvasStore({ baseDir } = {}) {
     writeFileAtomic(indexFile, JSON.stringify(idx, null, 2));
   }
 
+  function assetFileOf(id) {
+    return path.join(assetsDir, `${id}.png`);
+  }
+
   function itemFileOf(id) {
     return path.join(itemsDir, `${id}.json`);
   }
@@ -101,6 +116,7 @@ function createCanvasStore({ baseDir } = {}) {
   function deleteCanvas(id) {
     if (!id) return;
     const idx = loadIndex();
+    const prev = idx.canvases[id];
     const had = Object.prototype.hasOwnProperty.call(idx.canvases, id);
     if (had) {
       delete idx.canvases[id];
@@ -108,6 +124,22 @@ function createCanvasStore({ baseDir } = {}) {
     }
     unlinkSafe(itemFileOf(id));
     unlinkSafe(thumbFileOf(id));
+    if (prev && prev.assetFile) unlinkSafe(path.join(baseDir, prev.assetFile));
+    unlinkSafe(assetFileOf(id));
+  }
+
+  function saveImageAsset(id, pngBuffer) {
+    if (!id || !Buffer.isBuffer(pngBuffer) || pngBuffer.length === 0) return null;
+    writeFileAtomic(assetFileOf(id), pngBuffer);
+    return `assets/${id}.png`;
+  }
+
+  // 校验磁盘资产文件真实存在后返回绝对路径，否则返回 null（防用户手动删图导致异常）。
+  function getAssetPath(id) {
+    const meta = getCanvasMeta(id);
+    if (!meta || !meta.assetFile) return null;
+    const full = path.join(baseDir, meta.assetFile);
+    return fs.existsSync(full) ? full : null;
   }
 
   function getCanvasMeta(id) {
@@ -123,11 +155,25 @@ function createCanvasStore({ baseDir } = {}) {
       .sort((a, b) => (b.updatedAt || 0) - (a.updatedAt || 0));
   }
 
-  // 仅返回上次未关闭且确实有内容的悬浮白板，按创建时间顺序恢复。
+  // 仅返回上次未关闭且确实有内容的悬浮白板，按创建时间顺序恢复（向后兼容）。
   function listPinnedBoards() {
     const idx = loadIndex();
     return Object.values(idx.canvases)
       .filter((rec) => rec && rec.kind === 'board' && rec.status === 'pinned' && (rec.itemCount || 0) > 0)
+      .map((rec) => ({ ...rec }))
+      .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
+  }
+
+  // 返回上次未关闭的全部独立画布（含白板与资产文件完整的图片贴图），按创建时间顺序恢复。
+  function listPinnedCanvases() {
+    const idx = loadIndex();
+    return Object.values(idx.canvases)
+      .filter((rec) => {
+        if (!rec || rec.status !== 'pinned') return false;
+        if (rec.kind === 'board') return (rec.itemCount || 0) > 0;
+        if (rec.kind === 'image') return getAssetPath(rec.id) !== null;
+        return false;
+      })
       .map((rec) => ({ ...rec }))
       .sort((a, b) => (a.createdAt || 0) - (b.createdAt || 0));
   }
@@ -179,7 +225,42 @@ function createCanvasStore({ baseDir } = {}) {
     return { ...record };
   }
 
-  // 仅更新已存档白板的元数据（位置、缩放、置顶、状态等）；未落盘的空板不触发创建索引。
+  // 保存图片贴图：底图本身即有效内容，无论可持久化涂鸦条数是否为 0 均完整保留记录与分片。
+  function saveImagePin(meta, items = []) {
+    if (!meta || !meta.id) return null;
+    const persistable = filterPersistable(items);
+    const idx = loadIndex();
+    const prev = idx.canvases[meta.id] || null;
+    const now = Date.now();
+    const record = {
+      id: meta.id,
+      kind: 'image',
+      title: meta.title || (prev && prev.title) || defaultImageTitle(now),
+      status: meta.status || (prev && prev.status) || 'pinned',
+      createdAt: (prev && prev.createdAt) || meta.createdAt || now,
+      updatedAt: now,
+      bg: 'image',
+      assetFile: meta.assetFile || (prev && prev.assetFile) || `assets/${meta.id}.png`,
+      imageSize: meta.imageSize ? { ...meta.imageSize } : (prev && prev.imageSize ? { ...prev.imageSize } : null),
+      canvasSize: meta.canvasSize ? { ...meta.canvasSize } : (prev && prev.canvasSize ? { ...prev.canvasSize } : { width: 320, height: 240 }),
+      windowBounds: meta.windowBounds ? { ...meta.windowBounds } : (prev && prev.windowBounds ? { ...prev.windowBounds } : null),
+      zoom: Number.isFinite(meta.zoom) ? meta.zoom : (prev && Number.isFinite(prev.zoom) ? prev.zoom : 1),
+      opacity: Number.isFinite(meta.opacity) ? meta.opacity : (prev && Number.isFinite(prev.opacity) ? prev.opacity : 1),
+      alwaysOnTop: typeof meta.alwaysOnTop === 'boolean' ? meta.alwaysOnTop : (prev ? prev.alwaysOnTop !== false : true),
+      clickThrough: typeof meta.clickThrough === 'boolean' ? meta.clickThrough : (prev ? !!prev.clickThrough : false),
+      itemCount: persistable.length,
+      textPreview: extractTextPreview(persistable),
+      thumbFile: meta.thumbFile !== undefined ? meta.thumbFile : (prev ? prev.thumbFile : null),
+      storeKey: null,
+    };
+
+    writeFileAtomic(itemFileOf(meta.id), JSON.stringify(persistable, null, 1));
+    idx.canvases[meta.id] = record;
+    flushIndex();
+    return { ...record };
+  }
+
+  // 仅更新已存档独立画布（白板或图片贴图）的元数据；保留既有 kind 与 bg，未落盘空板不触发创建索引。
   function saveBoardMeta(id, patch) {
     if (!id || !patch) return null;
     const idx = loadIndex();
@@ -190,11 +271,12 @@ function createCanvasStore({ baseDir } = {}) {
       ...patch,
       id: prev.id,
       kind: prev.kind,
-      bg: '#ffffff',
+      bg: prev.bg,
       updatedAt: Date.now(),
     };
     if (patch.canvasSize) next.canvasSize = { ...patch.canvasSize };
     if (patch.windowBounds) next.windowBounds = { ...patch.windowBounds };
+    if (patch.imageSize) next.imageSize = { ...patch.imageSize };
     idx.canvases[id] = next;
     flushIndex();
     return { ...next };
@@ -265,15 +347,22 @@ function createCanvasStore({ baseDir } = {}) {
   return {
     baseDir,
     generateBoardId,
+    generateImageId,
     defaultBoardTitle,
+    defaultImageTitle,
     filterPersistable,
     extractTextPreview,
     getCanvasMeta,
     listCanvases,
     listPinnedBoards,
+    listPinnedCanvases,
     loadBoardItems,
     saveBoard,
+    saveImageAsset,
+    getAssetPath,
+    saveImagePin,
     saveBoardMeta,
+    saveCanvasMeta: saveBoardMeta,
     archiveBoard,
     deleteCanvas,
     saveThumb,
@@ -285,7 +374,9 @@ function createCanvasStore({ baseDir } = {}) {
 module.exports = {
   createCanvasStore,
   defaultBoardTitle,
+  defaultImageTitle,
   generateBoardId,
+  generateImageId,
   filterPersistable,
   extractTextPreview,
 };
