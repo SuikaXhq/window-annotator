@@ -162,8 +162,11 @@ data/
      - **左/上边扩缩预览与提交**：
        - 拖拽中通过 `board-geometry` 下发 `{ canvasSize, zoom, previewShiftX: shiftX, previewShiftY: shiftY }`，渲染层仅视觉平移 `#board-stage`（不改持久化坐标、不高频落盘）；
        - 松手结束（或窗口 `blur` 意外中断）时，主进程必须终止 drag session 并下发 `board-commit-shift`（即使 `shiftX === 0 && shiftY === 0` 也通知渲染端将 `previewShift` 复位为 `0`）；若 `shiftX !== 0 || shiftY !== 0`，渲染端一次性将 `(shiftX, shiftY)` 叠加到所有 `items`（`points`、`from`/`to`、`note.x/y`、`loupe.x/y`）以及 `undoStack` 中缓存的 `del` 项坐标并保存。允许缩纸时坐标临时为负，不裁切删除，拉回即可复原。
-  4. **查看态滚轮中心缩放**：
-     - 以当前窗口中心点为锚点，按 `clampZoom(zoom + delta, canvasW, canvasH)`（下界取 `effectiveMinZoom`）计算吸附后的 `nextBounds`，并轻度钳制进所在显示器工作区；`canvasSize` 保持不变。
+  4. **查看态滚轮零跳动缩放**：
+     - 渲染端将 `wheel` 事件按标准滚轮格数归一化（兼容普通鼠标与高精度平滑滚轮/触控板），并在 `requestAnimationFrame` 内合并同帧事件，发送等比因子 `{ factor: Math.pow(1.08, steps) }`（同时兼容旧 `{ delta }` 与 `{ reset: true }`）。
+     - 默认**锚定窗口左上角**（保持 `x, y` 不变，先 `setMinimumSize(1, 1)` 防止 Electron Windows 下 `resizable: false` 锁死最小尺寸，再调 `win.setSize(nextW, nextH)` 走 `SWP_NOMOVE`，彻底消除 DWM 移动旧纹理导致的 1 帧跳动）；仅当持续缩小导致右/下边界逼近光标（20px 内）时才最小幅度跟进 `x/y`，防止白板从鼠标底下溜走。
+     - 缩放边界改用宽松保留 `keepPartiallyInWorkArea`（至少保留 `min(80, w) × min(60, h)` 在工作区内，不强拽靠边白板）；连续缩放元数据落盘走 400ms 防抖，避免同步写盘阻塞主进程；`canvasSize` 保持不变。
+     - 渲染层通过 `ResizeObserver` + `window.resize` 在 layout 后、paint 前同帧按实时 `innerWidth / canvasW` 对齐 `#board-stage`（并启用 `will-change: transform`），彻底消灭跨进程 IPC 错帧撕裂。
 
 ### 4.2 渲染分层、溢出裁剪与 `zoom !== 1` 坐标统一
 - **DOM 分层**：
@@ -201,7 +204,7 @@ data/
   - 标尺（`rulerDims`）：按逻辑尺寸 `w * scale * dpr` 显示白板 1:1 物理读数。
 
 ### 4.3 白板双态交互（`overlay/board-shell.js`）
-1. **窗口选项**：`frame: false, transparent: true, backgroundColor: '#00000000', resizable: false, movable: false, skipTaskbar: true, hasShadow: false, fullscreenable: false, type: 'toolbar'`，默认 `alwaysOnTop: true`（`'screen-saver'`）。
+1. **窗口选项**：`frame: false, transparent: true, backgroundColor: '#00000000', minWidth: 1, minHeight: 1, resizable: false, movable: false, skipTaskbar: true, hasShadow: false, fullscreenable: false, type: 'toolbar'`，默认 `alwaysOnTop: true`（`'screen-saver'`）。
 2. **涂鸦态（新建白板默认进入）**：
    - 共用液态玻璃工具栏（隐藏 `#app-name`，`#done` 右侧显示白板专属 `#board-close`「×」按钮；窄窗折叠正常工作）。
    - 工具栏 📷 点击触发 `copy-and-save`（离屏高清复制剪贴板 + 保存 PNG）；右键 📷 框选局部截图。
@@ -303,7 +306,7 @@ data/
 | `board-drag-end` | R → M | 无 | 终止 drag session 并下发 `board-commit-shift`（窗口 `blur` 亦自动触发） |
 | `board-geometry` | M → R | `{ canvasSize, zoom, previewShiftX, previewShiftY, showHud? }` | 更新白板逻辑尺寸、视图缩放、预览平移与 HUD |
 | `board-commit-shift` | M → R | `{ shiftX, shiftY, canvasSize, zoom }` | 复位预览平移；非零偏移时永久平移 `items` 与 `undoStack` 并保存 |
-| `board-wheel-zoom` | R → M | `{ delta?: number, reset?: boolean }` | 围绕中心缩放窗口并下发 `board-geometry` |
+| `board-wheel-zoom` | R → M | `{ factor?: number, delta?: number, reset?: boolean }` | 按等比因子/增量缩放窗口（默认左上角锚定 `setSize`，逼近光标时跟进）并下发 `board-geometry` |
 | `board-wheel-opacity` | R → M | `{ delta: number }` | 调整窗口透明度（`0.25~1`）并下发 `board-state` |
 | `board-state` | M → R | `{ opacity, alwaysOnTop, clickThrough, showHud? }` | 同步白板窗口状态与 HUD 提示 |
 | `board-context-menu` | R → M | 无 | 弹出 Electron 原生右键菜单 |
