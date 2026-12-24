@@ -22,6 +22,8 @@
     svgEl.setAttribute('width', String(outW));
     svgEl.setAttribute('height', String(outH));
     svgEl.setAttribute('viewBox', `0 0 ${canvasW} ${canvasH}`);
+    // 防止异构 DPI 下 outW/outH 1px 取整差导致矢量层微偏移
+    svgEl.setAttribute('preserveAspectRatio', 'none');
 
     const styleEl = document.createElementNS(SVG_NS, 'style');
     styleEl.textContent = cssText;
@@ -109,14 +111,16 @@
     return out;
   }
 
-  // 在 Canvas 2D 上绘制手写便签文字（保持与 DOM .note 一致的字号、旋转、单对象缩放与换行）。
+  // 在 Canvas 2D 上绘制手写便签文字（保持与 DOM .note 一致的字号、最大宽度、旋转、单对象缩放与换行）。
   function drawNote(ctx, item, colors) {
     if (!item || !item.text) return;
     const fontSize = item.size || 19;
     const lineHeight = fontSize * 1.3;
     const padX = 6;
     const padY = 2;
-    const maxTextW = 328; // 对应 CSS max-width: 340px - 2*6px
+    const maxTextW = (Number.isFinite(item.maxWidth) && item.maxWidth > 0)
+      ? Math.max(48, Math.round(item.maxWidth) - padX * 2)
+      : 328; // 默认对应 CSS max-width: 340px - 2*6px
     const color = (colors && colors[item.color]) || item.color || '#3d3d40';
     const scale = Number.isFinite(item.scale) ? Math.max(0.4, Math.min(2.6, item.scale)) : 1;
     const rad = ((item.rot || 0) * Math.PI) / 180;
@@ -147,29 +151,56 @@
     ctx.restore();
   }
 
-  async function renderBoardPng({ canvasSize, items, hlLayer, inkLayer, colors, scale, maxEdge }) {
+  async function renderBoardPng({ surfaceKind = 'board', bgImage = null, imageSize = null, canvasSize, items, hlLayer, inkLayer, colors, scale, maxEdge }) {
     const canvasW = Math.max(1, Math.round((canvasSize && canvasSize.width) || 560));
     const canvasH = Math.max(1, Math.round((canvasSize && canvasSize.height) || 400));
-    let exportScale = scale;
-    if (maxEdge) {
-      exportScale = Math.min(1, maxEdge / Math.max(canvasW, canvasH));
-    } else if (!Number.isFinite(exportScale) || exportScale <= 0) {
-      exportScale = Math.max(window.devicePixelRatio || 1, 2);
-    }
+    const isImage = surfaceKind === 'image' && !!bgImage;
 
-    const outW = Math.max(1, Math.round(canvasW * exportScale));
-    const outH = Math.max(1, Math.round(canvasH * exportScale));
+    let baseImg = null;
+    let outW;
+    let outH;
+
+    if (isImage) {
+      baseImg = await loadImage(bgImage);
+      const baseW = Math.max(1, Math.round((imageSize && imageSize.width) || baseImg.naturalWidth || canvasW));
+      const baseH = Math.max(1, Math.round((imageSize && imageSize.height) || baseImg.naturalHeight || canvasH));
+      if (maxEdge) {
+        const ratio = Math.min(1, maxEdge / Math.max(baseW, baseH));
+        outW = Math.max(1, Math.round(baseW * ratio));
+        outH = Math.max(1, Math.round(baseH * ratio));
+      } else {
+        // 至少达到原图 100% 物理分辨率，绝不因贴图被缩小而降采样变糊
+        const targetScale = Number.isFinite(scale) && scale > 0
+          ? scale
+          : Math.max(baseW / canvasW, baseH / canvasH, window.devicePixelRatio || 1);
+        outW = Math.max(baseW, Math.round(canvasW * targetScale));
+        outH = Math.max(baseH, Math.round(canvasH * targetScale));
+      }
+    } else {
+      let exportScale = scale;
+      if (maxEdge) {
+        exportScale = Math.min(1, maxEdge / Math.max(canvasW, canvasH));
+      } else if (!Number.isFinite(exportScale) || exportScale <= 0) {
+        exportScale = Math.max(window.devicePixelRatio || 1, 2);
+      }
+      outW = Math.max(1, Math.round(canvasW * exportScale));
+      outH = Math.max(1, Math.round(canvasH * exportScale));
+    }
 
     const canvas = document.createElement('canvas');
     canvas.width = outW;
     canvas.height = outH;
     const ctx = canvas.getContext('2d');
 
-    // 1) 纯白底
-    ctx.fillStyle = '#ffffff';
-    ctx.fillRect(0, 0, outW, outH);
+    // 1) 底图：图片贴图绘入无损原图（保留透明 PNG 通道）；白板铺纯白底
+    if (baseImg) {
+      ctx.drawImage(baseImg, 0, 0, outW, outH);
+    } else {
+      ctx.fillStyle = '#ffffff';
+      ctx.fillRect(0, 0, outW, outH);
+    }
 
-    // 2) 荧光笔层（multiply 混合，保留同层叠加与白底透色）
+    // 2) 荧光笔层（multiply 混合，保留同层叠加与底图透色）
     const hlUrl = buildSvgLayerUrl(
       hlLayer,
       canvasW,
@@ -200,10 +231,10 @@
       ctx.drawImage(inkImg, 0, 0, outW, outH);
     }
 
-    // 4) 放大镜与手写便签层
+    // 4) 放大镜与手写便签层（按 outW/canvasW 与 outH/canvasH 映射，精确对齐原图）
     const list = Array.isArray(items) ? items : [];
     ctx.save();
-    ctx.scale(exportScale, exportScale);
+    ctx.scale(outW / canvasW, outH / canvasH);
     for (const it of list) {
       if (!it) continue;
       if (it.type === 'loupe') {
