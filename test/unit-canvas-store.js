@@ -140,6 +140,94 @@ try {
     const after = store.listCanvases().find((c) => c.kind === 'window' && c.storeKey === key);
     assert.strictEqual(after, undefined);
   });
+
+  // 8) 图片贴图资产存取与 0 涂鸦持久化保留
+  let imgId = null;
+  const fakePng = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 9, 8, 7]);
+  check('图片贴图落盘资产文件，0 涂鸦仍持久化保留不被删除', () => {
+    imgId = store.generateImageId();
+    assert.ok(imgId.startsWith('img_'));
+    const assetRel = store.saveImageAsset(imgId, fakePng);
+    assert.strictEqual(assetRel, `assets/${imgId}.png`);
+
+    store.saveImagePin({
+      id: imgId,
+      title: '贴图 测试',
+      status: 'pinned',
+      assetFile: assetRel,
+      imageSize: { width: 800, height: 600 },
+      canvasSize: { width: 400, height: 300 },
+      windowBounds: { x: 50, y: 60, width: 400, height: 300 },
+      zoom: 1,
+      opacity: 1,
+      alwaysOnTop: true,
+    }, []);
+
+    const reloaded = createCanvasStore({ baseDir: tmpRoot });
+    const meta = reloaded.getCanvasMeta(imgId);
+    assert.ok(meta);
+    assert.strictEqual(meta.kind, 'image');
+    assert.strictEqual(meta.bg, 'image');
+    assert.strictEqual(meta.assetFile, `assets/${imgId}.png`);
+    assert.deepStrictEqual(meta.imageSize, { width: 800, height: 600 });
+    assert.strictEqual(meta.itemCount, 0);
+    assert.deepStrictEqual(reloaded.loadBoardItems(imgId), []);
+
+    const absAsset = reloaded.getAssetPath(imgId);
+    assert.ok(absAsset && fs.existsSync(absAsset));
+    assert.deepStrictEqual(fs.readFileSync(absAsset), fakePng);
+  });
+
+  // 9) saveBoardMeta / saveCanvasMeta 更新图片贴图几何时保留 bg='image'
+  check('saveBoardMeta 更新图片贴图几何不覆写 bg 字段', () => {
+    store.saveBoardMeta(imgId, { zoom: 1.5, windowBounds: { x: 50, y: 60, width: 600, height: 450 } });
+    const meta = store.getCanvasMeta(imgId);
+    assert.strictEqual(meta.kind, 'image');
+    assert.strictEqual(meta.bg, 'image');
+    assert.strictEqual(meta.zoom, 1.5);
+  });
+
+  // 10) listPinnedCanvases 混合恢复 board + image，跳过磁盘资产缺失项，且兼容 listPinnedBoards
+  check('listPinnedCanvases 混合返回活跃白板与有效图片贴图，忽略资产缺失贴图', () => {
+    const boardId2 = store.generateBoardId();
+    store.saveBoard({ id: boardId2, status: 'pinned', canvasSize: { width: 560, height: 400 } }, [
+      { id: 1, type: 'pen', color: 'red', points: [[0, 0], [10, 10]] },
+    ]);
+    const missingImgId = store.generateImageId();
+    store.saveImagePin({
+      id: missingImgId,
+      status: 'pinned',
+      assetFile: `assets/${missingImgId}.png`, // 故意不写磁盘文件
+      imageSize: { width: 100, height: 100 },
+      canvasSize: { width: 100, height: 100 },
+    }, []);
+
+    assert.strictEqual(store.getAssetPath(missingImgId), null);
+    assert.strictEqual(store.listPinnedBoards().length, 1);
+    const allPinned = store.listPinnedCanvases();
+    assert.strictEqual(allPinned.length, 2);
+    assert.ok(allPinned.some((c) => c.id === imgId && c.kind === 'image'));
+    assert.ok(allPinned.some((c) => c.id === boardId2 && c.kind === 'board'));
+    assert.ok(!allPinned.some((c) => c.id === missingImgId));
+
+    store.deleteCanvas(boardId2);
+    store.deleteCanvas(missingImgId);
+  });
+
+  // 11) deleteCanvas 同步清理 assets / items / thumbs / index
+  check('deleteCanvas 同步删除图片贴图的资产文件、分片与缩略图', () => {
+    store.saveThumb(imgId, Buffer.from([0x89, 0x50, 0x4e, 0x47, 4, 5]));
+    const assetAbs = store.getAssetPath(imgId);
+    const thumbAbs = store.getThumbPath(imgId);
+    const itemAbs = path.join(tmpRoot, 'items', `${imgId}.json`);
+    assert.ok(fs.existsSync(assetAbs) && fs.existsSync(thumbAbs) && fs.existsSync(itemAbs));
+
+    store.deleteCanvas(imgId);
+    assert.strictEqual(store.getCanvasMeta(imgId), null);
+    assert.strictEqual(fs.existsSync(assetAbs), false);
+    assert.strictEqual(fs.existsSync(thumbAbs), false);
+    assert.strictEqual(fs.existsSync(itemAbs), false);
+  });
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
