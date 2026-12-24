@@ -66,10 +66,13 @@
 </head>
 <body>
   <div class="menu">
+    <div class="row" data-action="new-board"><span class="ck"></span><span class="tx">新建悬浮白板</span><span class="sc" id="sc-new-board">—</span></div>
     <div class="row info"><span class="ck"></span><span class="tx">标注当前窗口</span><span class="sc" id="sc-annotate">—</span></div>
     <div class="row info"><span class="ck"></span><span class="tx">退出程序</span><span class="sc" id="sc-quit">—</span></div>
     <div class="sep"></div>
     <div class="row" data-action="visibility"><span class="ck"></span><span class="tx" id="tx-visibility">隐藏工具栏和标注</span><span class="sc" id="sc-visibility">—</span></div>
+    <div class="row" id="row-clear-ct" data-action="clear-click-through" hidden><span class="ck"></span><span class="tx" id="tx-clear-ct">解除所有白板穿透</span></div>
+    <div class="row" data-action="open-hotkeys"><span class="ck"></span><span class="tx">快捷键设置…</span></div>
     <div class="row" id="row-autostart" data-action="autostart"><span class="ck">✓</span><span class="tx">开机自动启动</span></div>
     <div class="row" id="row-follow" data-action="follow"><span class="ck">✓</span><span class="tx">跟随页面滚动</span></div>
     <div class="sep"></div>
@@ -97,6 +100,7 @@
   function setOn(id, on) { document.getElementById(id).classList.toggle('on', !!on); }
 
   ipcRenderer.on('menu-state', (e, s) => {
+    document.getElementById('sc-new-board').textContent = s.newBoardKey || '—';
     document.getElementById('sc-annotate').textContent = s.annotateKey || '—';
     document.getElementById('sc-quit').textContent = s.quitKey || '—';
     document.getElementById('sc-shots').textContent = s.shotsName || '—';
@@ -104,6 +108,12 @@
     document.querySelector('[data-action="open-shots"]').title = s.shotsPath || '';
     document.getElementById('tx-visibility').textContent = s.hidden ? '恢复工具栏和标注' : '隐藏工具栏和标注';
     document.getElementById('sc-visibility').textContent = s.visibilityKey || '—';
+    const ctCount = Number(s.clickThroughCount) || 0;
+    const ctRow = document.getElementById('row-clear-ct');
+    if (ctRow) {
+      ctRow.hidden = ctCount <= 0;
+      document.getElementById('tx-clear-ct').textContent = ctCount > 0 ? `解除所有白板穿透 (${ctCount})` : '解除所有白板穿透';
+    }
     document.getElementById('tx-version').textContent = s.version ? '当前版本 ' + s.version : 'Window Annotator';
     document.getElementById('tx-update').textContent = s.updateLabel || '检查更新…';
     document.getElementById('tx-update').title = s.updateDetail || '';
