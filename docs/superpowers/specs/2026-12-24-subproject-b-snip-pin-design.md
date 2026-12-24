@@ -62,7 +62,7 @@
 ## 3. 多屏定格选区器详细设计
 
 ### 3.1 Win32 顶层可见窗口枚举（`src/win32.js`）
-新增导出函数 `enumVisibleWindows({ excludeHwnds = [] } = {})`：
+新增导出函数 `enumVisibleWindows({ excludeHwnds = [], includeHwnds = [] } = {})`：
 - 额外绑定 Win32 API（复用既有 `user32.dll` / `dwmapi.dll`）：
   - `GetTopWindow(int64 hwnd) -> int64`
   - `GetWindow(int64 hwnd, uint32 cmd) -> int64`（`GW_HWNDNEXT = 2`）
@@ -70,13 +70,15 @@
   - `GetWindowLongW(int64 hwnd, int nIndex) -> int32`（`GWL_EXSTYLE = -20`）
   - `GetClassNameW(int64 hwnd, void *buf, int max) -> int`
 - 从 `hwnd = GetTopWindow(0)` 开始，使用 `GetWindow(hwnd, 2)` 沿真实 Z 序从顶到底同步遍历（循环安全上限 500 个，防死循环）。
-- 过滤条件：
-  1. 若 `hwnd` 命中 `excludeHwnds`（选区窗、隐藏托盘菜单窗等），跳过；
-  2. 必须满足 `IsWindow(hwnd) && IsWindowVisible(hwnd) && !IsIconic(hwnd)`；
-  3. 查询 `DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */)`，非 0（如挂起 UWP 应用或其它虚拟桌面窗口）则跳过；
-  4. 读取 `exStyle = GetWindowLongW(hwnd, -20)`：跳过带 `WS_EX_TRANSPARENT`（`0x20`）的鼠标穿透窗；若带 `WS_EX_TOOLWINDOW`（`0x80`）且无标题（排除本应用可见白板/贴图，或允许宽高 `>= 40` 的常规可见贴图被吸附），可保留可见面积有效窗口；
-  5. 通过 `GetClassNameW` 排除桌面背景壳类名 `Progman`、`WorkerW`、`Shell_SecondaryTrayWnd` 以外的全屏透明遮罩类（`EdgeUiInputTopWndClass`、`DummyDwmListenerWindow`、`ApplicationFrameInputSinkWindow`）；
-  6. 读取矩形优先 `DwmGetWindowAttribute(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */)`，失败回退 `GetWindowRect`，仅保留 `width >= 20 && height >= 20` 的有效矩形；
+- 精确过滤真值表（按顺序执行，命中跳过规则即 `continue`）：
+  1. **显式排除句柄**：若 `hwnd` 命中 `excludeHwnds`（使用 `same(a, b)` 比对），跳过；
+  2. **基础可见性**：若 `!IsWindow(hwnd) || !IsWindowVisible(hwnd) || IsIconic(hwnd)`，跳过；
+  3. **DWM 遮蔽检查**：查询 `DwmGetWindowAttribute(hwnd, 14 /* DWMWA_CLOAKED */)`，返回 0 且值非 0（挂起 UWP 应用或其它虚拟桌面窗口）则跳过；
+  4. **类名黑名单**：读取 `className = GetClassNameW(hwnd)`；若命中桌面背景壳与系统隐形输入遮罩黑名单 `{'Progman', 'WorkerW', 'EdgeUiInputTopWndClass', 'DummyDwmListenerWindow', 'ApplicationFrameInputSinkWindow'}` 则跳过（**明确保留**任务栏 `Shell_TrayWnd` 与副屏任务栏 `Shell_SecondaryTrayWnd`，便于用户直接吸附截取任务栏）；
+  5. **扩展样式判定**：读取 `exStyle = GetWindowLongW(hwnd, -20)`：
+     - 若含 `WS_EX_TRANSPARENT`（`0x00000020`）：一律跳过（鼠标穿透窗不参与吸附）；
+     - 若含 `WS_EX_TOOLWINDOW`（`0x00000080`）：仅当 `hwnd` 命中 `includeHwnds`（本应用当前可见且非穿透的白板/贴图，因它们以 `type: 'toolbar'` 创建必然带 `WS_EX_TOOLWINDOW`）**或**该窗口具有非空标题（`GetWindowTextW` 长度 > 0）时保留；其余无标题系统工具浮窗一律跳过；
+  6. **有效可见矩形**：读取矩形优先 `DwmGetWindowAttribute(hwnd, 9 /* DWMWA_EXTENDED_FRAME_BOUNDS */)`，失败回退 `GetWindowRect`；仅保留 `width >= 20 && height >= 20` 的矩形；
 - 返回按 Z 序从前到后排列的数组：`Array<{ hwnd: bigint, rect: { x, y, width, height }, className: string }>`（`rect` 为 Win32 物理像素坐标）。
 
 ### 3.2 多屏抓屏与选区会话管理（`src/snip-manager.js`）
@@ -87,7 +89,10 @@
      `maxPhysW = Math.max(...displays.map(d => Math.round(d.size.width * (d.scaleFactor || 1))))`
      `maxPhysH = Math.max(...displays.map(d => Math.round(d.size.height * (d.scaleFactor || 1))))`
    - 在创建任何选区窗**之前**：
-     - 先调用 `win32.enumVisibleWindows({ excludeHwnds: getOwnHiddenHwnds() })` 拍下此刻可见窗口快照（排除隐藏托盘菜单窗，保留用户可见的白板/贴图以便截图）；
+     - 构造 Win32 窗口枚举过滤参数（通过 `main.js` 注入的回调 `getWindowFilterHwnds()` 获取）：
+       - `excludeHwnds`：包含预热常驻的托盘自绘菜单窗 `menuWin`（它预热后始终 `IsWindowVisible === true` 且 `opacity === 0`，必须显式排除）以及所有窗口标注浮层 `overlays` 的 `overlayHwnd`（防止处于 `draw` 态无 `WS_EX_TRANSPARENT` 的浮层遮挡目标窗自身）；
+       - `includeHwnds`：包含 `pinManager` 当前所有 `visible && !clickThrough` 的悬浮白板与图片贴图 `hwnd`（允许用户正常悬停吸附截取桌面贴图/白板）；
+     - 调用 `win32.enumVisibleWindows({ excludeHwnds, includeHwnds })` 拍下此刻可见窗口快照；
      - 将每个物理矩形经 `screen.screenToDipRect(null, w.rect)` 换算为虚拟桌面 DIP 矩形；
      - 调用 `desktopCapturer.getSources({ types: ['screen'], thumbnailSize: { width: maxPhysW, height: maxPhysH } })` 一次性按各屏 1:1 物理分辨率抓下所有显示器定格画面；
      - 按 `String(s.display_id) === String(disp.id)` 匹配各显示器 `nativeImage`（找不到时按序号兜底），缓存于 `session.captures.set(disp.id, { display: disp, image })`。
@@ -98,6 +103,7 @@
      {
        x: disp.bounds.x, y: disp.bounds.y,
        width: disp.bounds.width, height: disp.bounds.height,
+       minWidth: 1, minHeight: 1,
        frame: false, transparent: false, backgroundColor: '#000000',
        resizable: false, movable: false, minimizable: false, maximizable: false,
        skipTaskbar: true, hasShadow: false, fullscreenable: false,
@@ -107,13 +113,13 @@
      ```
    - `win.setAlwaysOnTop(true, 'screen-saver')`；加载 `snip/snip.html`。
    - `did-finish-load` 时下发 `snip-init`：`{ displayId, displayBounds: disp.bounds, scaleFactor: disp.scaleFactor || 1, imageDataURL, imageSize: image.getSize(), windows }`。
-   - **渲染就绪后同步展示**：渲染端绘制完定格底图后回发 `snip-ready`；主进程收到后先调 `win.setBounds(disp.bounds)` 锁准位置（防异构 DPI 偏移），光标所在屏调 `win.show(); win.focus()`，其余屏调 `win.showInactive()`。
+   - **渲染就绪后同步展示**：渲染端绘制完定格底图后回发 `snip-ready`；主进程收到后先调 `win.setMinimumSize(1, 1)` 再调 `win.setBounds(disp.bounds)` 锁准位置与尺寸（防异构 DPI 屏 `resizable: false` 锁死旧 `minSize` 偏移），光标所在屏调 `win.show(); win.focus()`，其余屏调 `win.showInactive()`。
    - **多屏协同规则**：
      - 鼠标进入另一块屏时，该屏渲染端发 `snip-hover-display`，若当前尚无屏锁定选区（`lockedDisplayId === null`），主进程将焦点切至该屏并向其它屏发 `snip-clear-hover`；
      - 某屏一旦进入 `dragging` 或 `selected`，发 `snip-lock-display` 锁定当前会话，其它屏进入安静暗遮罩；若该屏右键撤销回 `idle`，发 `snip-unlock-display` 恢复多屏自由切换。
 3. **完成裁剪与清理**：
    - 收到 `snip-action`（`{ displayId, action: 'pin' | 'copy' | 'save', rect }`）：
-     1. 校验 `rect.width >= 2 && rect.height >= 2`；
+     1. 校验 `rect.width >= 4 && rect.height >= 4`（与前端最小选区下限统一为 4px）；
      2. 先取出 `capture = session.captures.get(displayId)`，立刻调用 `closeSession()` 销毁全部选区窗并清空内存中的全屏大图引用；
      3. 计算虚拟桌面 DIP 矩形 `screenRect = { x: disp.bounds.x + rect.x, y: disp.bounds.y + rect.y, width: rect.width, height: rect.height }`；
      4. 调用 `shotGeom.cropRect(screenRect, disp.bounds, disp.size, capture.image.getSize())` 算精确物理像素裁剪框，再调用 `cropped = capture.image.crop(crop)` 得到无损高清 `nativeImage`；
@@ -123,7 +129,7 @@
         - `'save'`：复用 `saveShotImage(cropped)`（同时写入剪贴板并保存 `WA_YYYYMMDD_HHMMSS.png` 到 `shotsDir()`）与 `notifySavedShot(file, true)`。
    - 收到 `snip-copy-color`（`{ text }`）：写入 `clipboard.writeText(text)`（不退出截图，用户可继续选区或按 `Esc` 退出）。
    - 收到 `snip-cancel`（或任一选区窗异常关闭）：统一 `closeSession()` 销毁所有选区窗并释放全屏截图缓存。
-   - 提供 `isOwnWindow(hwnd)` 供 `main.js` 的 `toggleAnnotate()` 守卫调用；提供 `isActive()` 供状态检查与测试断言。
+   - 提供 `isOwnWindow(hwnd)` 供 `main.js` 守卫调用；提供 `isActive()` 与 `cancel()` 供全局热键协调、`before-quit` 清理与测试断言使用。
 
 ### 3.3 纯函数几何规范（`src/snip-geom.js`）
 所有选区计算抽离为纯函数，便于 Node 单元测试 100% 覆盖：
@@ -171,7 +177,7 @@
 - **像素放大镜面板**：
   - 在 `idle`、`dragging`、以及拉手柄微调时显示；
   - 上半区 `132 × 132` 网格：以光标对应物理像素为中心取 `11 × 11` 物理像素，`imageSmoothingEnabled = false` 逐格放大 12 倍绘制，中心格描高对比度亮框与淡十字辅助线；
-  - 下半区深色磨砂信息条：第一行显示当前尺寸或坐标（`W × H` / `X, Y`），第二行显示色块 + `HEX` / `RGB` 色值（按 `Shift` 瞬时切换，按 `C` 发 `snip-copy-color` 复制并在信息条闪现「已复制」800ms）。
+  - 下半区深色磨砂信息条：第一行显示当前尺寸或坐标（`W × H` / `X, Y`），第二行显示色块 + `HEX` / `RGB` 色值（按 `Shift` 瞬时切换；仅当放大镜处于显示状态且无修饰键 `!e.ctrlKey && !e.metaKey && !e.altKey` 时按 `C` 发 `snip-copy-color` 复制并在信息条闪现「已复制」800ms，严防与 `selected` 态 `Ctrl+C` 复制截图冲突）。
 
 ---
 
@@ -217,19 +223,23 @@ data/canvases/
 
 关键规则：
 1. `saveImageAsset(id, pngBuffer)`：原子写入 `assets/<id>.png`，返回 `'assets/<id>.png'`。
-2. `getAssetPath(id)`：根据 `index.json` 的 `assetFile` 返回绝对路径；若不存在返回 `null`。
+2. `getAssetPath(id)`：根据 `index.json` 的 `assetFile` 拼出绝对路径并校验 `fs.existsSync(fullPath)`；文件存在才返回绝对路径，否则返回 `null`。
 3. `saveImagePin(meta, items)`：原子写入 `items/<id>.json`（允许空数组 `[]`）与 `index.json`；**无论 `persistable.length` 是否为 0，均绝不删除记录**。
 4. `saveBoardMeta(id, patch)`（并导出更通用的别名 `saveCanvasMeta`）：**修正为保留 `prev.bg`**，避免修改图片贴图几何/状态时将 `bg: 'image'` 覆盖回 `'#ffffff'`。
-5. `listPinnedCanvases()`：返回所有 `status === 'pinned'` 的可恢复独立画布——对 `kind === 'board'` 要求 `(itemCount || 0) > 0`，对 `kind === 'image'` 要求 `assetFile` 对应的磁盘文件存在，按 `createdAt` 升序返回。原有 `listPinnedBoards()` 保持仅返回 `kind === 'board'`，兼容子项目 A 既有单测。
+5. `listPinnedCanvases()`：返回所有 `status === 'pinned'` 的可恢复独立画布——对 `kind === 'board'` 要求 `(itemCount || 0) > 0`，对 `kind === 'image'` 要求 `getAssetPath(rec.id) !== null`（资产文件在磁盘真实存在），按 `createdAt` 升序返回。原有 `listPinnedBoards()` 保持仅返回 `kind === 'board'`，兼容子项目 A 既有单测。
 6. `deleteCanvas(id)`：同步安全删除 `index.json` 记录、`items/<id>.json`、`thumbs/<id>.png` 与 `assets/<id>.png`。
 
 ### 4.2 图片贴图等比缩放与剪贴板卡片几何（`src/board-geom.js`）
-1. **图片贴图缩放常量与小图保护**：
-   - `IMAGE_MIN_WINDOW = { width: 80, height: 60 }`，`IMAGE_MIN_ZOOM = 0.2`，`IMAGE_MAX_ZOOM = 4.0`。
-   - 对极小截图（如 `48 × 32` 图标）：
-     `effectiveImageMinWindow(canvasW, canvasH) = { width: Math.min(IMAGE_MIN_WINDOW.width, Math.max(16, Math.round(canvasW))), height: Math.min(IMAGE_MIN_WINDOW.height, Math.max(16, Math.round(canvasH))) }`
+1. **图片贴图缩放常量、小图保护与既有几何函数兼容**：
+   - `IMAGE_MIN_WINDOW = { width: 80, height: 60 }`，`IMAGE_MIN_ZOOM = 0.2`，`IMAGE_MAX_ZOOM = 4.0`，极小有效边下限统一为 `4`（与选区最小边长 `4px` 保持一致）。
+   - 对极小截图（如 `48 × 32` 图标或 `6 × 6` 色块）：
+     `effectiveImageMinWindow(canvasW, canvasH) = { width: Math.min(IMAGE_MIN_WINDOW.width, Math.max(4, Math.round(canvasW))), height: Math.min(IMAGE_MIN_WINDOW.height, Math.max(4, Math.round(canvasH))) }`
    - `effectiveImageMinZoom(canvasW, canvasH) = Math.min(1, Math.max(IMAGE_MIN_ZOOM, minWin.width / cw, minWin.height / ch))`
    - `clampImageZoom(zoom, canvasW, canvasH)`：将 `zoom` 钳制在 `[effectiveImageMinZoom, IMAGE_MAX_ZOOM]` 并保留 4 位小数。
+   - **既有公共函数扩展可选 `minWindow` 参数（向后兼容白板默认值 `MIN_WINDOW`）**：
+     - `windowSizeFromCanvas(canvasW, canvasH, zoom = 1, minWindow = MIN_WINDOW)`：图片贴图调用时传入 `effectiveImageMinWindow(canvasW, canvasH)`，防止极小图被拉大为 `180×130`；
+     - `keepPartiallyInWorkArea(bounds, workArea, minWindow = MIN_WINDOW)`：图片贴图缩放调用时传入 `effectiveImageMinWindow(canvasW, canvasH)`，彻底避免滚轮缩放小图被硬拉回 `180×130`；
+     - 新增 `positionBoundsInWorkArea(bounds, workArea)`（**纯位置钳制、绝不截断单边宽高**）：专用于图片贴图重启恢复与原地/剪贴板定位——保持等比算出的 `(width, height)` 原样不变，当窗口小于工作区时钳回 `[workArea.x, workArea.x + workArea.width - width]`；当极端纵横比长图在 `zoom` 下单边超过工作区时退化为 `keepPartiallyInWorkArea`，既防飞出屏幕又绝不把图片单边压扁变形！原有 `clampBoundsToWorkArea` 继续服务白板（白板支持自由宽高比）。
 2. **8 向拉边等比缩放公式 `computeAspectResizeResult({ edge, startBounds, canvasSize, startZoom, startCursor, curCursor })`**：
    - `canvasSize` 始终不变，`shiftX = 0, shiftY = 0`；
    - 由光标偏移算原始目标边长：
@@ -240,25 +250,32 @@ data/canvases/
      - 仅垂直边（`n`/`s`）：`rawZoom = rawH / ch`；
      - 四角（`nw`/`ne`/`sw`/`se`）：使用对角线向量正交投影 `rawZoom = (rawW * cw + rawH * ch) / (cw * cw + ch * ch)`（连续平滑、无轴切换突变、沿对角线拖 100% 跟手）；
    - 经 `zoom = clampImageZoom(rawZoom, cw, ch)` 钳制，算精确窗口尺寸：
-     `nextW = Math.max(16, Math.round(cw * zoom))`，`nextH = Math.max(16, Math.round(ch * zoom))`；
+     `nextW = Math.max(4, Math.round(cw * zoom))`，`nextH = Math.max(4, Math.round(ch * zoom))`；
    - 锚点规则：
      - 拉 `e`/`w` 单边：水平锚定对边，垂直保持中心不变；
      - 拉 `n`/`s` 单边：垂直锚定对边，水平保持中心不变；
      - 拉四角：严格锚定对角（如拉 `nw` 锚定右下角 `startBounds.x + startBounds.width` 与 `startBounds.y + startBounds.height`）。
 3. **滚轮缩放兼容图片贴图**：
-   - `computeZoomBounds({ bounds, canvasSize, nextZoom, workArea, cursor, anchorCenter, kind = 'board' })`：当 `kind === 'image'` 时改用 `clampImageZoom` 与 `effectiveImageMinWindow` 放行小图边界，仍保持「左上角锚定 + 光标逼近 20px 内温柔跟进 + `keepPartiallyInWorkArea`」零跳动算法。
+   - `computeZoomBounds({ bounds, canvasSize, nextZoom, workArea, cursor, anchorCenter, kind = 'board' })`：当 `kind === 'image'` 时改用 `clampImageZoom` 与 `minWin = effectiveImageMinWindow(cw, ch)`，并将 `minWin` 传入 `keepPartiallyInWorkArea(raw, workArea, minWin)`，仍保持「左上角锚定 + 光标逼近 20px 内温柔跟进」零跳动算法。
 4. **图片贴图初始定位 `initialImagePinBounds({ canvasSize, workArea, existingBoundsList, preferredBounds })`**：
-   - 若传入 `preferredBounds`（区域截图原地贴图）：采用 `zoom = 1` 与原选区坐标（仅当完全飞出工作区时才微调钳入），视觉原地无缝接管；
-   - 若未传 `preferredBounds`（剪贴板图片贴图）：计算不超过 `workArea` 80% 宽高的初始倍率 `fitZoom = Math.min(1, (workArea.width * 0.8) / cw, (workArea.height * 0.8) / ch)`，经 `clampImageZoom` 钳制后，在光标所在显示器工作区居中弹出并按 `CASCADE_STEP = 28` 阶梯错开已有贴图/白板。
+   - 若传入 `preferredBounds`（区域截图原地贴图）：采用 `zoom = 1` 与原选区坐标（经 `keepPartiallyInWorkArea(..., minWin)` 防飞出，绝不单边压扁），视觉原地无缝接管；
+   - 若未传 `preferredBounds`（剪贴板图片贴图）：计算不超过 `workArea` 80% 宽高的初始倍率 `fitZoom = Math.min(1, (workArea.width * 0.8) / cw, (workArea.height * 0.8) / ch)`，经 `clampImageZoom` 钳制算出等比宽高 `(width, height)` 后，在光标所在显示器工作区居中弹出、按 `CASCADE_STEP = 28` 阶梯错开已有贴图/白板，并经 `positionBoundsInWorkArea` 保持原比例不压扁。
 5. **剪贴板文本卡片布局 `computeTextCardLayout(rawText, workArea)`**：
    - 规范化换行并去除首尾空行，截取前 2000 字符防止极端大文本卡顿；
    - 按中英文字符视觉宽度估算最长行宽与折行后总行数，计算逻辑画布尺寸：宽钳制在 `[300, Math.min(640, workArea.width - 80)]`，高钳制在 `[150, Math.min(460, workArea.height - 80)]`；
    - 返回 `{ canvasSize, noteItem: { id: 1, type: 'note', color: 'neutral', x: 18, y: 16, text, size: 17, rot: 0, scale: 1 } }`。
 
 ### 4.3 贴图生命周期与剪贴板入口（`src/pin-manager.js`）
-1. **统一 `boards` 集合管理**：
-   - 每个实例新增 `kind: 'board' | 'image'`、`assetFile`、`imageSize` 字段。
-   - `createImagePin({ image, pngBuffer, canvasSize, preferredBounds, title, initialMode = 'view', inactive = false })`：
+1. **统一 `boards` 集合管理、元数据与实时保存分流**：
+   - 每个实例新增 `kind: 'board' | 'image'`、`assetFile`、`imageSize`、`bgImage`（仅 `image` 供 `init` 下发）字段。
+   - **扩展 `boardMetaOf(b, override)`**：完整包含 `kind: b.kind`、`assetFile: b.assetFile || null`、`imageSize: b.imageSize ? { ...b.imageSize } : null`（以及既有 `id/title/status/createdAt/canvasSize/windowBounds/zoom/opacity/alwaysOnTop/clickThrough`）。
+   - **扩展运行期 `saveItems(b, items)` 按 `b.kind` 分流**：
+     - `b.kind === 'image'` → 调用 `canvasStore.saveImagePin(boardMetaOf(b), persistable)`（确保运行期 350ms 防抖保存与点击清空涂鸦后**绝不覆写 `kind`/`bg`、绝不因 0 涂鸦删除图片贴图及底图**）；
+     - `b.kind === 'board'` → 沿用 `canvasStore.saveBoard(boardMetaOf(b), persistable)`。
+   - **修正 `spawnBoardWindow` 聚焦策略**：
+     - 窗口显示逻辑由原 `if (inactive || b.mode === 'view')` 改为**仅按 `if (inactive)` 判定**：重启恢复等静默场景显式传 `inactive: true` 走 `win.showInactive()` 不抢焦点；用户主动触发的新建白板、区域截图贴图、剪贴板图片/文字贴图均传 `inactive: false` 走 `win.show(); win.focus()`，确保新建贴图弹出后立即按 `Ctrl+W` 精准关闭贴图而非误关原背景应用！
+   - **扩展 `createBoard(opts)`**：支持可选传入 `opts.items`（非空数组时创建后立即落盘 `saveItems` 并置 `needsInitialThumb: true` 下发给 `init`，供剪贴板文字卡片复用）。
+   - **`createImagePin({ image, pngBuffer, canvasSize, preferredBounds, title, initialMode = 'view', inactive = false })`**：
      - 若处于全局隐藏状态，先调用 `onResumeVisibility()`；
      - 编码 `pngBuf = pngBuffer || image.toPNG()`，取原图尺寸 `imageSize`；
      - 调用 `canvasStore.saveImageAsset(id, pngBuf)` 落盘原图；
@@ -266,16 +283,20 @@ data/canvases/
      - 立即调用 `canvasStore.saveImagePin(...)` 写入索引与空涂鸦 `[]`；
      - 主进程立即用 `nativeImage` 等比缩放到最大边 480px 生成首版缩略图并调用 `canvasStore.saveThumb(id, thumbBuf)`（确保未涂鸦直接关闭归档也有缩略图）；
      - 构造 `bgImage = 'data:image/png;base64,' + pngBuf.toString('base64')` 并在 `did-finish-load` 的 `init` 中发给渲染端。
-2. **重启恢复与 `openBoard(id)` 泛化**：
-   - `openBoard(id, opts)`（同时导出别名 `openCanvas`）根据 `meta.kind` 自动识别 `'board'` 与 `'image'`：对 `'image'` 从 `canvasStore.getAssetPath(id)` 读取原图 PNG 转 `bgImage` 启动窗口（若磁盘资产文件已丢失则返回 `null` 安全跳过）。
-   - `restorePinnedCanvases()`（`restorePinnedBoards()` 指向同一逻辑，向后兼容）调用 `canvasStore.listPinnedCanvases()`，同时以安静查看态原位恢复上次退出时未关闭的所有白板与图片贴图。
+2. **重启恢复与 `openBoard(id)` 按 `meta.kind` 分流**：
+   - `openBoard(id, opts)`（同时导出别名 `openCanvas`）根据 `meta.kind` 自动识别 `'board'` 与 `'image'`：
+     - 当 `meta.kind === 'image'` 时：先校验 `assetPath = canvasStore.getAssetPath(id)`（磁盘文件丢失则返回 `null` 安全跳过），读取原图 PNG 转 `bgImage`；使用 `boardGeom.clampImageZoom(meta.zoom || 1, canvasSize.width, canvasSize.height)`、`minWin = boardGeom.effectiveImageMinWindow(canvasSize.width, canvasSize.height)`、`boardGeom.windowSizeFromCanvas(canvasSize.width, canvasSize.height, zoom, minWin)` 与 `boardGeom.positionBoundsInWorkArea(rawBounds, workArea)`（完整保留 `0.2~4.0` 缩放、极小图尺寸与极端长图原比例）；
+     - 当 `meta.kind === 'board'` 时：保持原 `clampZoom` / `windowSizeFromCanvas` / `clampBoundsToWorkArea` 逻辑不变。
+   - `restorePinnedCanvases()`（`restorePinnedBoards()` 指向同一逻辑，向后兼容）调用 `canvasStore.listPinnedCanvases()`，以 `initialMode: 'view', inactive: true, resetClickThrough: true` 同时恢复上次退出时未关闭的所有白板与图片贴图。
 3. **关闭归档与退出冲刷差异**：
    - `closeOrArchiveBoard(id)` 与 `handleBeforeQuit`：
      - `kind === 'board'`：保持子项目 A 规则（0 条可持久化对象自动删除，有内容归档 / 保持 `pinned`）；
      - `kind === 'image'`：**永不因 0 涂鸦删除**，始终调用 `canvasStore.saveImagePin(boardMetaOf(b, { status: 'archived' | 'pinned', clickThrough: false }), persistable)`；若渲染端返回新缩略图则更新，否则保留已有原图缩略图。
-4. **拖边缩放与滚轮缩放**：
-   - `moveDrag(b)` 对 `kind === 'image'` 调用 `boardGeom.computeAspectResizeResult(...)`，先调 `b.win.setMinimumSize(1, 1)` 再 `b.win.setBounds(res.bounds)`，并下发 `board-geometry`（`previewShiftX: 0, previewShiftY: 0, showHud: true`）；`endDrag(b)` 落盘 `windowBounds` 与 `zoom`（无需 `board-commit-shift` 偏移坐标）。
-   - `wheelZoom(b, payload)` 传入 `kind: b.kind`，先 `b.win.setMinimumSize(1, 1)` 再 `setSize` / `setBounds`。
+4. **拖边缩放与滚轮缩放（全面防 Windows `minSize` 锁死）**：
+   - `moveDrag(b)`：
+     - `kind === 'image'` 时调用 `boardGeom.computeAspectResizeResult(...)`，在 `b.win.setBounds(res.bounds)` **之前**先调 `b.win.setMinimumSize(1, 1)`，并下发 `board-geometry`（`previewShiftX: 0, previewShiftY: 0, showHud: true`）；`endDrag(b)` 落盘 `windowBounds` 与 `zoom`（无需 `board-commit-shift` 偏移坐标）；
+     - `kind === 'board'` 时在拉边 `setBounds` 前同样补齐 `b.win.setMinimumSize(1, 1)`。
+   - `wheelZoom(b, payload)`：传入 `kind: b.kind`；无论走 `if (moved) setBounds` 还是 `else if (resized) setSize`，调用前**一律**先调 `b.win.setMinimumSize(1, 1)`，彻底消除逼近光标微移并缩小时被锁死的风险。
 5. **右键菜单与导出**：
    - 图片贴图右键菜单：
      - 进入涂鸦
@@ -289,8 +310,8 @@ data/canvases/
      - 关闭并归档（`Ctrl+W`）
    - 导出文件名前缀：白板用 `WB_YYYYMMDD_HHMMSS.png`，图片贴图用 `PIN_YYYYMMDD_HHMMSS.png`，均保存至 `shotsDir()`。
 6. **剪贴板贴图 `pasteFromClipboard()`**：
-   - 优先检查 `clipboard.readImage()`：若非空，按光标所在显示器 `scaleFactor` 将物理像素转为逻辑 `canvasSize = { width: Math.max(16, Math.round(sz.width / sf)), height: Math.max(16, Math.round(sz.height / sf)) }`，调用 `createImagePin({ image: clipImg, canvasSize })`；
-   - 否则检查 `clipboard.readText()`：若 `trim()` 非空，调用 `boardGeom.computeTextCardLayout(text, workArea)`，调用 `createBoard({ canvasSize, items: [noteItem], title: '便签 ' + 时间, initialMode: 'view', inactive: false })` 并立即调用 `saveItems` 落盘，随后在渲染端切查看态时自动生成缩略图；
+   - 优先检查 `clipboard.readImage()`：若非空，按光标所在显示器 `scaleFactor` 将物理像素转为逻辑 `canvasSize = { width: Math.max(4, Math.round(sz.width / sf)), height: Math.max(4, Math.round(sz.height / sf)) }`，调用 `createImagePin({ image: clipImg, canvasSize })`；
+   - 否则检查 `clipboard.readText()`：若 `trim()` 非空，调用 `boardGeom.computeTextCardLayout(text, workArea)`，调用 `createBoard({ canvasSize, items: [noteItem], title: '便签 ' + 时间, initialMode: 'view', inactive: false, needsInitialThumb: true })`，创建后立即落盘 `items`，并在渲染端收到 `init`（含 `needsInitialThumb: true`）→ `mode: 'view'` 时自动生成并上传首版缩略图；
    - 若两者皆空：发送温和系统通知「剪贴板为空，无法贴图」「请先复制图片或文字后再使用剪贴板贴图」。
 
 ### 4.4 渲染壳、底图承载与原图级高清导出（`overlay/*`）
@@ -303,7 +324,9 @@ data/canvases/
      - `body[data-surface="image"] #board-bg-img`：`display: block; position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; object-fit: fill;`。
 2. **`overlay/overlay.js` & `overlay/board-shell.js`**：
    - `surfaceKind` 支持 `'window' | 'board' | 'image'`，辅助判断 `const isPinSurface = () => surfaceKind === 'board' || surfaceKind === 'image'`。
-   - 收到 `init` 且 `surfaceKind === 'image'` 时：设置 `#board-bg-img.src = data.bgImage`，工具栏 📷 提示「导出高清贴图（底图+涂鸦，复制剪贴板并保存 PNG）· 右键=框选局部截图」，清空按钮提示「清空贴图上的涂鸦（保留原图）」，且清空后仍标记缩略图脏并通知主进程刷新为纯净原图缩略图。
+   - **同帧贴合防拉边闪烁**：`board-shell.js` 的 `applyStageTransform()` 中，仅当 `surfaceKind === 'board'` 且处于拉边扩纸（`(dragging && dragging.kind === 'resize') || previewShiftX !== 0 || previewShiftY !== 0`）时走 `scale(zoom) translate(previewShiftX, previewShiftY)`；`surfaceKind === 'image'` 的拉边与滚轮缩放因 `canvasSize` 恒定、`previewShift` 恒为 0，**一律走 `ResizeObserver` 驱动的同帧贴合 `scale(vw / cw, vh / ch)`**，消除拉边跨帧黑边/裁切闪烁。
+   - **首版缩略图必触发**：`board-shell.js` 在 `init(data)` 时若 `data.needsInitialThumb === true`，立刻置 `thumbDirty = true`，紧接着收到的 `mode: 'view'` 触发 `onModeChanged('view') -> refreshThumbIfDirty()` 必然生成并上传首版缩略图。
+   - **图片贴图清空与缩略图刷新时机**：收到 `init` 且 `surfaceKind === 'image'` 时，设置 `#board-bg-img.src = data.bgImage`，工具栏 📷 提示「导出高清贴图（底图+涂鸦，复制剪贴板并保存 PNG）· 右键=框选局部截图」，清空按钮提示「清空贴图上的涂鸦（保留原图）」；点击清空按钮清零 `items` 后立即 `save()`，并置 `thumbDirty = true` 且在 350ms 防抖后异步刷新一次纯净底图缩略图（切回 `view`/失焦/归档时亦会兜底刷新）。
    - `board-shell.js` 的 `buildThumbDataURL()` 与 `board-flush`：对 `image` 画布，**即使 `persistableCount() === 0` 也正常生成缩略图**（合成纯净底图）。
 3. **`overlay/export-canvas.js`**：
    - `renderBoardPng` 新增可选参数 `surfaceKind`、`bgImage`、`imageSize`：
@@ -356,7 +379,7 @@ data/canvases/
 ### 6.2 画布初始化与既有通道扩展
 | 通道 | 方向 | 新增/变更字段 | 行为 |
 | --- | --- | --- | --- |
-| `init` | M → R | `surfaceKind: 'window' \| 'board' \| 'image'`，新增 `bgImage?`、`imageSize?` | `image` 模式加载原图底图并启用等比缩放外壳 |
+| `init` | M → R | `surfaceKind: 'window' \| 'board' \| 'image'`，新增 `bgImage?`、`imageSize?`、`needsInitialThumb?` | `image` 模式加载原图底图并启用等比缩放外壳；`needsInitialThumb` 置脏后自动上传首版缩略图 |
 | `tray-action` | R → M | 新增 `'region-shot'`、`'paste-pin'` | 触发区域截图或剪贴板贴图 |
 | `menu-state` | M → R | 新增 `regionShotKey`、`pastePinKey` | 托盘展示最新区域截图与剪贴板贴图快捷键 |
 
@@ -367,8 +390,9 @@ data/canvases/
 1. **抓屏失败 / 系统权限限制**：`desktopCapturer.getSources` 抛错或某屏缩略图为空时，中止并清理已建窗，弹系统通知说明原因，绝不残留黑屏顶层窗。
 2. **选区过程中触发其它操作**：
    - 再次按区域截图快捷键：幂等忽略防重入；
-   - 按窗口标注快捷键：`toggleAnnotate()` 的 `isOwnUtilityWindow()` 检测 `snipManager.isOwnWindow(fg)` 后直接忽略，绝不给选区窗套透明标注浮层；
-   - 按 `Esc` 或程序退出前：强制 `snipManager.cancel()` 释放选区窗。
+   - 按窗口标注快捷键：`toggleAnnotate()` 在入口最前面（修改 `annotationsHidden` 之前）检查 `if (snipManager.isActive()) return;` 直接忽略，且 `isOwnUtilityWindow()` 同步覆盖 `snipManager.isOwnWindow(fg)`，绝不给选区窗套透明标注浮层；
+   - 触发新建白板 / 剪贴板贴图 / 全局显隐切换：若 `snipManager.isActive()` 先调 `snipManager.cancel()` 关闭选区再执行目标动作；
+   - 按 `Esc` 或 `app.on('before-quit')` 开头：强制调用 `snipManager.cancel()` 释放选区窗与内存截图缓存。
 3. **极小截图与超大图**：
    - 截图宽高 `< 4px` 视为误点击，不进入选区完成态；
    - 小图（如 `40×30` 图标）贴图保持 `40×30` 原尺寸不被强拉变形，且允许放大到 `4.0×` 方便查看与标注；
