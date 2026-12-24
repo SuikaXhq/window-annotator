@@ -25,7 +25,7 @@
    - 新增 **4 档粗细预设**（`S / M / L / XL`），分别映射至画笔/几何线宽、荧光笔带宽、便签字号、序号气泡半径。
 3. **完整 Undo / Redo 与画布内 `Ctrl+V` 贴入图片**
    - 统一可逆命令事务栈（`src/draw-history.js`），补齐 **Redo（`Ctrl+Y` / `Ctrl+Shift+Z`）** 及工具栏重做按钮，支持撤销/重做新增、删除、移动、控点编辑、改色/粗细/风格、便签改字、滚轮缩放以及 **一键救回「清空本画布」**。
-   - 支持涂鸦态按 `Ctrl+V` 直接向当前画布粘贴剪贴板局部图片（生成 `stamp` 贴片元素，置于涂鸦图层之下以便在贴片上继续画箭头/圈重点/标序号）或纯文本（生成文字便签）；`stamp` 图片使用 `data/canvases/assets/item_*.png` 独立分片文件持久化，JSON 仅存轻量引用，全画布形态重启/重载均可还原，并支持孤立资产安全回收。
+   - 支持涂鸦态按 `Ctrl+V` 直接向当前画布粘贴剪贴板局部图片（生成 `stamp` 贴片元素，置于涂鸦图层之下以便在贴片上继续画箭头/圈重点/标序号）或纯文本（生成文字便签）；`stamp` 图片使用 `data/canvases/assets/item_*.png` 独立分片文件持久化，JSON 仅存轻量引用，全画布形态重启/重载均可还原，并支持安全孤立资产回收。
 4. **离屏导出保真度升级**
    - [overlay/export-canvas.js](../../../overlay/export-canvas.js) 完整支持全部新对象（`line`、`ellipse`、`'clean'` 实心箭尖 `arrow`、`step`、`stamp`），保证图层叠放与屏幕 100% 一致（底图 → `stamp` 贴片 → 荧光笔 multiply → 矢量笔迹与序号 → 放大镜/便签）。
    - 对齐 `'clean'`/`'sketch'` 便签双字体、异步等待字体就绪、深/浅底图文字柔和描边防糊、高品质抗锯齿与超大画布像素安全钳制。
@@ -49,22 +49,25 @@
 
 | 模块文件 | 类型 | 职责 | 依赖边界 |
 | --- | --- | --- | --- |
-| `src/draw-geom.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawGeom`） | 全图形路径生成（`clean`/`sketch` 双风格）、粗细与配色对比度计算、精准逻辑包围盒、几何命中测试、平移/控制点几何求解与 `scale` 烘焙、序号递增计算 | 零 Electron、零 DOM、零 Node 原生模块，纯 JS 数学 |
-| `src/draw-history.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawHistory`） | 可逆 Undo/Redo 命令栈（`add`/`del`/`update`/`clear`）、容量裁剪、白板扩纸 `shiftAll` 坐标联动、状态查询 | 零 Electron、零 DOM，纯 JS 数据结构 |
-| `overlay/selection-layer.js`（新增） | 渲染层 IIFE（挂载 `window.WASelectionLayer`） | 顶层选中态覆层渲染（虚线选框、端点/4角/8向手柄）、指针拖拽状态机（平移/控点编辑/Shift 约束）、方向键微调与选框滚动偏移同步 | 依赖 `window.WADrawGeom` 与宿主回调，不直接访问 IPC |
-| `overlay/overlay.html` / `overlay.css` / `overlay.js`（改造） | 共享渲染层宿主 | 集成 `#stamps` 层、`#selection-svg` 层、主条（`select`/`redo`）与 `#sub-toolbar` 二级属性条、调用 `WADrawGeom`/`WADrawHistory`/`WASelectionLayer`、处理 `Ctrl+V` 粘贴与 `drawStyle` 同步 | 严禁在 `overlay.js` 新增 `require('../src/...')`（兼容 `browser-itemzoom.cjs` 的 `require` stub） |
+| `src/draw-geom.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawGeom`） | 全图形路径生成（`clean`/`sketch` 双风格）、粗细与配色对比度计算、精准逻辑包围盒、点/圆几何命中测试、平移/控制点几何求解与 `scale` 烘焙、序号递增计算 | 零 Electron、零 DOM、零 Node 原生模块，纯 JS 数学 |
+| `src/draw-history.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawHistory`） | 可逆 Undo/Redo 命令栈（`add`/`del`/`update`/`clear`）、400ms 同类微调合并、容量裁剪、白板扩纸 `shiftAll` 坐标联动、状态查询 | 零 Electron、零 DOM，纯 JS 数据结构 |
+| `overlay/selection-layer.js`（新增） | 渲染层 IIFE（挂载 `window.WASelectionLayer`） | 顶层选中态覆层渲染（虚线选框、端点/4角/8向手柄）、`select` 模式指针接管与拖拽状态机（平移/控点编辑/Shift 约束/双击编辑）、方向键微调与选框滚动偏移/缩放同步 | 依赖 `window.WADrawGeom` 与宿主回调，不直接访问 IPC |
+| `overlay/overlay.html` / `overlay.css` / `overlay.js`（改造） | 共享渲染层宿主 | 集成 `#stamps` 层、`#selection-svg` 层、主条（`select`/`redo`）与 `#sub-toolbar` 二级属性条、统一 `updateItemDom` 原位替换、调用 `WADrawGeom`/`WADrawHistory`/`WASelectionLayer`、处理 `Ctrl+V` 粘贴与 `drawStyle` 同步 | 严禁在 `overlay.js` 新增 `require('../src/...')`（兼容 `browser-itemzoom.cjs` 的 `require` stub）；保留所有既有全局测试契约符号 |
 | `overlay/export-canvas.js`（改造） | 离屏导出 IIFE（`window.WAExportCanvas`） | 支持 `stamp` 贴片层、`'clean'` 实心箭尖、`step` 序号气泡、双风格便签字体与描边、高品质抗锯齿与超大分辨率安全上限 | 零 `require('fs')`，所有位图均走内存 `dataURL` 杜绝 Canvas Taint |
-| `src/canvas-store.js`（改造） | 主进程存储模块（工厂注入） | 新增 `saveItemAsset`、`loadItemAssets`、`extractItemAssetFiles`、`pruneOrphanItemAssets`；强化 `filterPersistable` 剥离瞬态 `dataURL` | 零 Electron 依赖 |
-| `src/pin-manager.js` / `main.js`（改造） | 主进程协调与 IPC | 持久化与广播 `drawStyle`；提供 `canvas-paste-request` / `canvas-paste-result` 剪贴板粘贴落盘；在 `init` 中自动水合 `itemAssets` 与 `drawStyle`；启动与删画布时触发安全资产回收 | 所有新增 IPC 均使用 `ipcMain.on`，严守 `unit-shot-notifications.cjs` `vm` 沙箱红线 |
+| `src/canvas-store.js` / `src/store.js`（改造） | 主进程存储模块（工厂注入） | `canvas-store.js` 新增 `saveItemAsset`、`loadItemAssets`、`extractItemAssetFiles`、`pruneOrphanItemAssets` 并强化 `filterPersistable` 剥离瞬态 `dataURL`；`store.js` 增补导出 `loadAll` 供孤立资产 GC 汇总窗口标注引用 | 零 Electron 依赖 |
+| `src/pin-manager.js` / `main.js`（改造） | 主进程协调与 IPC | `createPinManager` 通过注入 `getDrawStyle` 读取风格偏好；主进程持久化与广播 `drawStyle`；提供 `canvas-paste-request` / `canvas-paste-result` 剪贴板粘贴落盘；在 `init` 中自动水合 `itemAssets` 与 `drawStyle`；启动完成恢复后异步触发安全资产回收 | 所有新增 IPC 均使用 `ipcMain.on`，严守 `unit-shot-notifications.cjs` `vm` 沙箱红线 |
 
-### 2.2 双端模块导出约定
+### 2.2 双端模块导出约定与全局测试契约保护
 
-`src/draw-geom.js` 与 `src/draw-history.js` 由 `overlay/overlay.html` 通过 `<script src="../src/draw-geom.js"></script>` 与 `<script src="../src/draw-history.js"></script>` 加载（置于 `overlay.js` 之前）。因 Electron 渲染进程开启 `nodeIntegration: true` 且存在全局 `module`，双端模块末尾**必须**同时检查并双挂载，绝不能用 `if ... else` 互斥分支：
+1. **双端脚本加载**：`src/draw-geom.js` 与 `src/draw-history.js` 由 `overlay/overlay.html` 通过 `<script src="../src/draw-geom.js"></script>` 与 `<script src="../src/draw-history.js"></script>` 加载（置于 `selection-layer.js` 与 `overlay.js` 之前）。因 Electron 渲染进程开启 `nodeIntegration: true` 且存在全局 `module`，双端模块末尾**必须**同时执行双挂载（绝不用 `if ... else`）：
 
 ```js
 if (typeof window !== 'undefined') window.WADrawGeom = api;
 if (typeof module !== 'undefined' && module.exports) module.exports = api;
 ```
+
+2. **既有渲染测试契约保护**：`overlay.js` 必须保留既有全局符号的名称与外部可调用语义，确保 `test/browser-itemzoom.cjs` 与 `test/e2e-board.js` 零回归：
+   - 保留全局绑定：`items`、`addItem`、`editNote`、`selectTool`、`setWheelMode`、`wheelMode`、`elCache`、`eraserRadius`、`liveRegions`、`easedOff`、`applyRegions`。
 
 ---
 
@@ -91,8 +94,9 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
 | `l`（粗） | `5` | `22` | `26` | `18` |
 | `xl`（特粗） | `8` | `30` | `36` | `22` |
 
-- 选中单个已有对象时，二级条自动反算最接近档位高亮显示；点击新档位立即修改该对象的对应属性（并作为 `update` 事务压入 Undo 栈），同时记住为当前全局粗细档位供后续绘制复用。
-- 便签仍完整保留「悬停滚轮 ±2px 细腻调字号」既有交互（并纳入 Undo/Redo 事务）。
+- 选中支持粗细的对象时，二级条自动反算最接近档位高亮显示；点击新档位立即修改该对象的对应属性（作为 `update` 事务压入 Undo 栈），同时记住为当前全局粗细档位供后续绘制复用。
+- 若当前选中对象不支持某属性（如选中 `stamp`/`loupe` 时点击颜色/粗细/风格，或选中 `pen`/`hl`/`ruler`/`step` 时点击风格），则**仅更新全局默认偏好**、不修改该对象且不产生无效 `update` 事务。
+- 便签仍完整保留「悬停滚轮 ±2px 细腻调字号」既有交互（并纳入 Undo/Redo 事务，带 `mergeKey` 400ms 合并）。
 
 ### 3.3 对象类型结构与渲染细则
 
@@ -106,16 +110,17 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
 #### (2) `arrow`（箭头 — 增强）
 - **结构**：`{ id, type: 'arrow', style, color, strokeWidth, from: [x1, y1], to: [x2, y2], seed, roff0?, scale? }`
 - **渲染**：
-  - `clean`：使用 `<g data-id="...">` 包含两枚子元素：
-    - 箭杆 `<path>`：从 `from` 绘制至 `to` 沿反方向回退 `headLen * 0.72` 处（避免粗线圆头帽戳穿箭尖），线宽为 `strokeWidth`；
-    - 实心三角箭尖 `<polygon class="arrow-head" fill="col" stroke="none" />`：顶点位于 `to`，底边中点回退 `headLen`，左右翼宽 `±headWidth / 2`（`headLen = clamp(10 + strokeWidth * 2.4, 12, 28)` 且不超过总长 `0.45 * len`；`headWidth = headLen * 0.68`），视觉锐利饱满对标 Snipaste。
-  - `sketch`（及无 `style` 旧存档）：沿用原有手绘双遍抖动 `<path>`，线宽按 `strokeWidth || 2.4`，头翼长随 `strokeWidth` 适度联动。
+  - `clean`：使用 `<g class="arrow-clean" data-id="...">` 包含两枚子元素：
+    - 箭杆 `<path class="arrow-shaft" stroke-linecap="butt" />`：从 `from` 绘制至 `to` 沿反方向回退 `Math.min(len * 0.9, Math.max(headLen * 0.72, strokeWidth * 0.55))` 处（用 `butt` 端帽配合动态回退，确保即使 `strokeWidth = 8` 且短箭身也绝不戳穿箭尖）；
+    - 实心三角箭尖 `<polygon class="arrow-head" fill="col" stroke="none" />`：顶点位于 `to`，底边中点回退 `headLen`，左右翼宽 `±headWidth / 2`（`headLen = clamp(10 + strokeWidth * 2.4, 12, 28)` 且不超过 `0.45 * len`；`headWidth = headLen * 0.68`），视觉锐利饱满对标 Snipaste。
+  - `sketch`（及无 `style` 旧存档）：沿用原有手绘双遍抖动 `<path>`，线宽按 `strokeWidth || 2.4`。
+- **预览与动态 DOM 更新**：因 `clean arrow` 为 `<g>` 而 `sketch arrow` 为 `<path>`，禁止在 `mousemove` 预览或属性编辑时直接假设 `el.setAttribute('d', ...)`；统一提供 `updateItemDom(item)` 与 `updateDrawingArrow(el, item)`——标签结构相同时原地更新子属性，标签结构变化（如 `clean ↔ sketch` 风格互转、Undo/Redo 切换）时执行 `oldEl.replaceWith(newEl)` 保持 Z 序，并同步刷新 `elCache`、`bboxCache` 与 `applyItemTransform(item)`。
 - **绘制约束**：按住 `Shift` 吸附 45° 方向；长度 `< 8px` 视为误触丢弃。
 
 #### (3) `rect`（矩形/方框 — 增强）
 - **结构**：`{ id, type: 'rect', style, color, strokeWidth, from: [x1, y1], to: [x2, y2], seed, roff0?, scale? }`
 - **渲染**：
-  - `clean`：标准直角矩形闭合路径 `M ax ay H bx V by H ax Z`（`stroke-linejoin: miter` 或 `round`，无抖动）。
+  - `clean`：标准直角矩形闭合路径 `M ax ay H bx V by H ax Z`，显式设内联属性 `stroke-linejoin="miter"`（覆盖 `#canvas path` 默认 `round`，棱角分明）。
   - `sketch`（及无 `style` 旧存档）：沿用原有四边手绘抖动路径，线宽按 `strokeWidth || 2.6`。
 - **绘制约束**：按住 `Shift` 以 `from` 为锚点强制锁定为正方形（取 `max(|dx|, |dy|)` 并保留拖动象限符号）；宽且高均 `< 8px` 视为误触丢弃。
 
@@ -129,35 +134,46 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
 #### (5) `step`（序号气泡 — 新增）
 - **结构**：`{ id, type: 'step', color, number: 1, x, y, radius: 14, roff0?, scale? }`（`(x, y)` 为逻辑圆心）
 - **编号递增规则**：
-  - `nextStepNumber(items)` 扫描当前画布所有 `type === 'step'` 对象，返回 `max(number) + 1`（无则 `1`，上限 `999`）。
+  - `nextStepNumber(items)` 扫描当前画布所有 `type === 'step'` 对象，返回 `Math.min(999, maxNumber + 1)`（无则 `1`）。
   - 删除/撤销最后一枚气泡后，下一次落笔自动续接最新最大编号 + 1；清空画布后从 `1` 重新起算。
-- **渲染**：SVG `<g class="step-item" data-id="...">` 置于 `inkLayer`：
-  - 外圈实心圆 `<circle class="step-circle" cx=x cy=y r=radius fill=col stroke="#ffffff" stroke-width="2" />`；
-  - 居中数字 `<text class="step-label" x=x y=y text-anchor="middle" dominant-baseline="central" font-weight="700" />`：
+- **渲染（SVG 自包含属性，确保离屏导出零样式丢失）**：SVG `<g class="step-item" data-id="...">` 置于 `inkLayer`：
+  - 外圈实心圆 `<circle class="step-circle" cx=x cy=y r=radius fill=col stroke=ringStroke stroke-width="2" />`；
+  - 居中数字 `<text class="step-label" x=x y=y text-anchor="middle" dominant-baseline="central" font-family="'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif" font-weight="700" font-size=fontSize fill=textColor stroke="none">`：
     - 字号按位数自适应：1 位数 `radius * 1.05`、2 位数 `radius * 0.88`、3 位数 `radius * 0.72`；
-    - 文字高对比度自动切换：按 sRGB 相对亮度计算底色 `col`，亮度 `> 0.72`（如 `white` 或浅色吸管色）时文字切深灰 `#18181b` 且圆环外描边改 `rgba(24,24,27,0.45)`，其余颜色文字为纯白 `#ffffff`。
-- **交互**：单击画布即落一枚气泡；按住拖动可在落手前预览位置；在选中态双击气泡或使用二级条 `− / +` 按钮可随时调整该气泡数字（范围 `1 ~ 999`）。
+    - 高对比度自动配色：按 sRGB 相对亮度计算底色 `col`，亮度 `> 0.72`（如 `white` 或浅色吸管色）时 `textColor = '#18181b'`、`ringStroke = 'rgba(24,24,27,0.45)'`；其余颜色 `textColor = '#ffffff'`、`ringStroke = '#ffffff'`。
+- **交互**：单击画布即落一枚气泡；按住拖动可在松手前微调圆心位置；选中态双击气泡或点击二级条 `− / +` 按钮可随时调整该气泡数字（范围 `1 ~ 999`）。
 
 #### (6) `note`（文字便签 — 增强）
 - **结构**：`{ id, type: 'note', style?, color, x, y, text, rot, size, maxWidth?, roff0?, scale? }`
 - **双风格联动**：
   - `style === 'clean'`：DOM 添加 `.style-clean` 类，字体为 `'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif`，新建时 `rot = 0`（正体无倾斜）。
   - `style === 'sketch'` 或缺失 `style`（老存档兼容）：保持原手写字体 `'Ink Free', 'Segoe Print', 'Microsoft YaHei', cursive`，新建时 `rot = (Math.random() * 5 - 2.5)`，老存档原样保留既有 `rot`。
-- **单对象风格互转**：在二级条将单条便签从 `sketch` 切 `clean` 时记下原倾斜角并将 `rot` 归 `0`；由 `clean` 切 `sketch` 时赋予轻微手写倾斜（如原 `rot === 0` 则取 `-1.8°` 或基于 `id` 的确定性小角度）。
+- **单对象风格互转**：单条便签从 `sketch` 切 `clean` 时置 `style = 'clean'` 且 `rot = 0`；从 `clean` 切 `sketch` 时置 `style = 'sketch'`，若原 `rot === 0` 则赋予确定性轻微倾斜（如 `((id % 2 === 0 ? 1 : -1) * 1.8)`），全程作为单条 `update` 事务可撤销/重做。
 
 #### (7) `stamp`（画布内粘贴局部图片元素 — 新增）
 - **结构**：`{ id, type: 'stamp', x, y, w, h, natW, natH, assetFile: 'assets/item_<ts>_<hex>.png', roff0?, scale? }`
   - 磁盘 JSON 仅保存上述轻量结构，**绝不写入 `dataURL`**。
-- **图层位置**：渲染至 `<div id="stamps"></div>`（位于 `#board-bg-img` 之上、`#canvas` SVG 之下），**允许用户在粘贴进画布的图片贴片上直接用荧光笔、画笔、箭头、方框、序号气泡和便签进行二次涂鸦标注**。
-- **资产缺失降级**：若 `stampAssetMap` 中未命中该 `assetFile`（如用户手工删除了磁盘文件），渲染虚线占位块（`图片已缺失`），保持画布加载零报错且允许用户选中删除。
+- **图层位置**：渲染为 `<div class="stamp" data-id="...">`（内嵌 `<img draggable="false" />`）挂载于 `<div id="stamps"></div>`（位于 `#board-bg-img` 之上、`#canvas` SVG 之下），**允许用户在粘贴进画布的图片贴片上直接用荧光笔、画笔、箭头、方框、序号气泡和便签进行二次涂鸦标注**。
+- **资产缺失降级**：若 `stampAssetMap` 中未命中该 `assetFile`（如用户手工删除了磁盘文件），渲染虚线占位块（`.stamp.missing`，文字 `图片已缺失`），保持画布加载零报错且允许用户选中删除。
 
-#### (8) 既有类型保留兼容
+#### (8) 既有类型与引擎辅助函数全量适配
 - `pen`、`hl`：新增 `strokeWidth` 读取支持（缺失回退旧默认值），原有平滑贝塞尔与水平拉平行为不变。
 - `ruler`、`loupe`：完整保留原有物理像素测距、单条滚轮缩放、`test/browser-itemzoom.cjs` 全部契约；并开放给选择工具支持点击选中、拖移、控点编辑与删除。
+- **核心辅助函数必须同步适配 `step` 与 `stamp`**（避免 `window` 模式滚动与 `board` 模式扩纸失效）：
+  1. `isDomItem(it)`：`it.type === 'note' || it.type === 'loupe' || it.type === 'stamp'`；
+  2. `anchorOf(it)`：对 `note`、`loupe`、`stamp`、`step` 返回 `[it.x, it.y]`；其余优先 `it.from`，其次 `it.points[0]`；
+  3. `bboxOf(it)`：
+     - `isDomItem(it)` → 返回 `{ x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight }`（对 `stamp` 亦可直接用 `{ x: it.x, y: it.y, w: it.w, h: it.h }`，零回流且永不为 0）；
+     - `it.type === 'step'` → 直接返回逻辑圆外接框 `{ x: it.x - r, y: it.y - r, w: 2 * r, h: 2 * r }`（避免 `<text>` 字体度量导致滚轮缩放圆心微偏）；
+     - 其余 SVG 元素沿用 `getBBox()`（`ruler` 仍取 `el.querySelector('rect').getBBox()`）；
+  4. `applyItemTransform(it, dy)`：`isDomItem(it)` 走 CSS `transform: translateY(${dy}px) rotate(${rot}deg) scale(${scale})`（`stamp`/`loupe` 的 `rot = 0`），确保 `stamp` 同样完整支持 `window` 模式多区滚动跟随、滚出区域隐藏裁剪（`outsideRegion`）与单对象滚轮缩放；
+  5. `shiftItemCoords(it, dx, dy)`：对 `note`、`loupe`、`stamp`、`step` 均执行 `it.x += dx; it.y += dy`，其余按 `from`/`to`/`points` 平移；
+  6. `renderAll()`：同步清空 `#stamps`、`#ink-layer`、`#hl-layer`、`#notes` 并同步刷新选框；
+  7. `applyInk()`：同步将 `inkOpacity` 应用于 `#stamps`、`#canvas`、`#notes`。
 
 ---
 
-## 4. 图层叠放与坐标一致性
+## 4. 图层叠放、样式边界与指针事件流
 
 ### 4.1 `#board-stage` 内部图层顺序（自底向上）
 
@@ -168,70 +184,98 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
    ├── #hl-layer      （荧光笔，mix-blend-mode: multiply，可透出底图与 stamp 内容）
    └── #ink-layer     （pen / line / arrow / rect / ellipse / ruler / step）
 4. #notes             （.loupe 放大镜 + .note 文字便签）
-5. #selection-svg     （新增：选中虚线框 + 端点/角点控制柄，仅 draw 模式可见，body.shooting 时隐藏）
+5. #selection-svg     （新增：选中虚线框 + 控制点手柄，仅 draw 模式可见，body.shooting 时隐藏）
 ```
 
-> **设计校验**：`#stamps` 放在 `#canvas` 之下，在非 `select` 工具绘画时 `#stamps` 为 `pointer-events: none`，因此用户把鼠标落在贴片上画箭头/方框/画笔/标序号时事件直接穿透给 `#canvas`，不会误拖贴片；切换到 `select` 工具（或 `eraser` 工具命中检测）时，由统一几何命中引擎 `hitTestItems` 按从顶到底的视觉顺序（`note`/`loupe` → `ink`/`hl` → `stamp`）精准命中，**既能在贴片上自由画涂鸦，也能在贴片空白处点中并拖移/缩放贴片**！
+**CSS 定位一致性约束**：
+- 默认 `window` 模式：`#stamps`、`#canvas`、`#notes`、`#selection-svg` 均为 `position: fixed; inset: 0; width: 100%; height: 100%;`。
+- `board` 与 `image` 模式：`#stamps`、`#canvas`、`#notes`、`#selection-svg` 均覆写为 `position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;`——必须设 `overflow: visible` 以防画布边缘选中控制柄被 SVG 默认 `overflow: hidden` 裁切。
 
-### 4.2 坐标系与滚动偏移一致性
+### 4.2 指针事件流与 CSS 防冲突约定
+
+1. **SVG 实心子元素可命中**：
+   - `overlay.css` 保留 `body.draw #canvas [data-id] { pointer-events: stroke; }`，同时补充 `body.draw #canvas .arrow-head, body.draw #canvas .step-item, body.draw #canvas .step-item * { pointer-events: all; }`，防止 `stroke="none"` 的实心箭尖和序号气泡圆盘/数字无法接收悬停高亮或 `zoomItemAt` 直接命中。
+2. **分工具指针接管机制（杜绝与 `.note`/`.loupe` 抢事件或出现红蓝双框）**：
+   - **非 `select` 工具（如 `pen`/`arrow`/`rect`/`note`/`eraser` 等）**：
+     - `#stamps` 保持 `pointer-events: none`（允许直接在贴片上落笔涂鸦）；
+     - `#selection-svg` 保持 `pointer-events: none`（即使没有选框也不阻挡下层）；
+     - `.note` 与 `.loupe` 保持既有 `pointer-events: auto` 与直接拖移/双击改字/滚轮调字号行为（100% 兼容 `browser-itemzoom.cjs`）。
+   - **`select` 工具（`body.draw.tool-select`）**：
+     - `#selection-svg` 启用 `pointer-events: auto` 并置于 `#notes` 之上，由 `WASelectionLayer` 统一接管左键点选、拖移、控制柄拖拽、双击（双击便签进编辑态、双击序号气泡调编号）与悬停动态光标（`move` / `nwse-resize` / `nesw-resize` / `ns-resize` / `ew-resize` / `default`）；
+     - `body.draw.tool-select .note:not(.editing), body.draw.tool-select .loupe` 设为 `pointer-events: none`，并隐藏旧红框 `.note.sel` 样式（统一由蓝色 `#selection-svg` 选框呈现，彻底消灭红蓝双选框打架）；
+     - 当进入便签内联文字编辑态（`body.editing-note`）时，将 `#selection-svg` 临时设为 `pointer-events: none` 且 `.note.editing` 保持 `pointer-events: auto`，确保用户自由点选光标、选区与打字粘贴。
+   - **Space 抓手拖动白板兼容**：当 `boardShell.isSpaceDragging()` 为真时，`WASelectionLayer` 与 `svg` 均立即放行不拦截，让捕获阶段的 `surfaceEl` 顺利拖移白板/贴图。
+3. **统一右键快捷删除**：
+   - 画布 `contextmenu` 监听统一挂在绘制交互层（非编辑便签态下），直接调用 `WADrawGeom.hitTestItems` 按当前鼠标逻辑坐标判定顶层命中对象（含 `pointer-events: none` 的 `stamp` 以及 `step`/`clean arrow`/`note` 等全部对象）；命中即删除并压入 `del` 事务，不再依赖 `e.target.closest('[data-id]')`。
+4. **`mode` 切换保留工具类**：
+   - 改造 `overlay.js` 的 `ipcRenderer.on('mode', ...)`：不再粗暴覆写抹掉 `tool-*` 类，而是通过 `syncBodyClasses()` 统一维护 `view|draw`、`has-items`、`tool-select`、`tool-note`、`tool-eraser`、`editing-note`；切回 `view` 时显式清空 `selectionLayer.clear()` 并关闭二级条选中区。
+
+### 4.3 坐标系与滚动偏移一致性
 
 - 独立白板与图片贴图（`surfaceKind === 'board' | 'image'`）：逻辑画布坐标 `[cx, cy] = [clientX / boardZoom, clientY / boardZoom]`，`dy = 0`。
 - 窗口标注（`surfaceKind === 'window'`）：`boardZoom = 1`，进入 `draw` 模式时已执行 `snapRegions()`，每条标注拥有稳定的区滚动偏移 `dy = dyOf(it)`。
-  - `WADrawGeom` 的 `hitTestItems` 与 `WASelectionLayer` 绘制选框/控制点时，均通过注入的 `getItemOffsetY(item)` 叠加 `dy`，保证窗口已滚动后依然能 100% 精准点中并编辑任意滚动区内的对象！
+  - `WADrawGeom` 的 `hitTestItems` / `hitTestCircle` 与 `WASelectionLayer` 绘制选框/控制点时，均通过注入的 `getItemOffsetY(item)` 叠加 `dy`，保证窗口已滚动后依然能 100% 精准点中、擦除并编辑任意滚动区内的对象。
 
 ---
 
-## 5. 选择与编辑交互设计（`select` + `overlay/selection-layer.js`）
+## 5. 选择、编辑与精确橡皮擦算法（`src/draw-geom.js` + `overlay/selection-layer.js`）
 
-### 5.1 精准命中测试算法（`WADrawGeom.hitTestItems`）
+### 5.1 精准点命中测试（`WADrawGeom.hitTestItems`）
 
 输入：`items`、逻辑坐标点 `pt = [x, y]`、辅助回调 `{ getItemOffsetY, getNoteBox, isVisible, zoom }`。
-命中容差：`tol = Math.max(8, ((item.strokeWidth || 3) / 2) + 5) / zoom`。
+单条命中容差：`tol = Math.max(8, ((strokeWidthOf(item)) / 2) + 5) / zoom`。
 
-查找优先级：按视觉层级从高到低、同层按 `items` 倒序（后画优先）：
-1. **顶层 DOM 对象**（`note`、`loupe`）：按渲染包围盒（`note` 需将测试点绕中心逆旋转 `-rot` 并除以 `scale` 后判定矩形命中）。
-2. **矢量图形层**（`step`、`arrow`、`line`、`rect`、`ellipse`、`ruler`、`pen`、`hl`）：先对测试点减去 `(0, dy)`，若 `item.scale !== 1` 则绕对象逻辑中心按 `1 / scale` 逆缩放后按几何类型精确判定：
+查找顺序按视觉层级从高到低、同层按 `items` 倒序（后画优先）：
+1. **顶层 DOM 对象**（`note`、`loupe`）：减去 `(0, dy)`，以中心为原点逆旋转 `-rot` 并按 `1 / scale` 逆缩放后判定矩形命中。
+2. **矢量图形层**（`step`、`arrow`、`line`、`rect`、`ellipse`、`ruler`、`pen`、`hl`）：先减去 `(0, dy)`，若 `item.scale !== 1` 则绕对象逻辑中心按 `1 / scale` 逆缩放（同时将有效容差换算为 `tol / scale`）后按几何类型精确判定：
    - `step`：到圆心距离 `<= radius + 4 / zoom`。
-   - `line` / `arrow` / 新版 `hl`：点到线段 `from → to` 最短距离 `<= tol`（`hl` 取 `Math.max(tol, (strokeWidth || 16) / 2 + 4 / zoom)`；`arrow` 同时检查实心箭尖三角区域）。
-   - `rect` / `ruler`：**仅判定四条边框线段**的最短距离 `<= tol`（空心内部不拦截点击，确保框内对象随时可选！）。
-   - `ellipse`：**仅判定椭圆轮廓线**距离：令归一化半径 $u = \sqrt{\left(\frac{x-cx}{rx}\right)^2 + \left(\frac{y-cy}{ry}\right)^2}$，近似像素边界距 $d \approx |u - 1| \cdot \frac{rx \cdot ry}{\sqrt{(ry\cos\theta)^2 + (rx\sin\theta)^2}}$（简化安全下界：$|u - 1| \cdot \min(rx, ry) \le \text{tol}$ 配合椭圆法向精确估计），空心内部绝不误拦！
+   - `line` / `arrow` / 新版 `hl`：点到线段 `from → to` 最短距离 `<= lineTol`（`hl` 取 `Math.max(tol, strokeWidth / 2 + 4 / zoom)`；`clean arrow` 同时检查点是否在实心箭尖三角形内）。
+   - `rect` / `ruler`：**仅判定四条边框线段**的最短距离 `<= tol`（空心内部不拦截点击，确保框内文字或箭头随时可选）。
+   - `ellipse`：**仅判定椭圆轮廓线**，采用精确无三角函数的一阶梯度法向距公式：
+     $$u^2 = \frac{(x - cx)^2}{rx^2} + \frac{(y - cy)^2}{ry^2}, \quad g = 2\sqrt{\frac{(x - cx)^2}{rx^4} + \frac{(y - cy)^2}{ry^4}}, \quad d = \begin{cases} \min(rx, ry), & g < 10^{-9} \\ \frac{|u^2 - 1|}{g}, & \text{otherwise} \end{cases}$$
+     判定 $d \le \text{tol}$（空心内部绝不误拦，极扁椭圆斜边也精准不漏点）。
    - `pen` / 老版 `hl`：点到折线所有相邻点线段的最短距离 `<= tol`。
-3. **底层贴片层**（`stamp`）：点落入 `[x, x+w] × [y, y+h]`（含 `scale` 逆变换）即命中。
+3. **底层贴片层**（`stamp`）：减去 `(0, dy)` 并按 `1 / scale` 绕中心逆缩放后，点落入 `[x, x+w] × [y, y+h]` 即命中。
 
-### 5.2 控制点形态与拖拽规则
+### 5.2 精确几何橡皮擦与 `stamp` 保护（`WADrawGeom.hitTestCircle`）
 
-当某对象被选中时，`#selection-svg` 渲染蓝色主选框（`#2589ff`，线宽按 `1.5 / zoom` 抵消画布缩放保持屏幕视觉恒定清晰）与白色圆心蓝边控制柄（半径 `4.5 / zoom`，点击热区 `9 / zoom`）：
+升级 `eraseInCircle(clientX, clientY)`：将橡皮擦圆心转为逻辑坐标 `[lx, ly] = toCanvasPt(clientX, clientY)`、逻辑半径 `lr = eraserRadius / scaleFactorForInput()`，对每个可见对象调用 `hitTestCircle(item, [lx, ly], lr, opts)`：
+- **`stamp` 保护规则**：橡皮擦默认**跳过 `stamp` 贴片**（不擦除底层粘贴图片），确保用户在贴片上用橡皮擦掉画错的涂鸦笔迹时绝不会误将整张图片抹掉；删除 `stamp` 通过右键快捷删除或 `select` 工具选中按 `Delete`。
+- **空心图形保护**：`rect` / `ellipse` / `ruler` 仅当橡皮圆与四条边框或椭圆轮廓相交时擦除，在框内擦笔迹绝不误删外框。
+- **`scale` 精确对齐（兼容 `test/browser-itemzoom.cjs`）**：对含 `scale` 的对象，先将对象几何（或测试圆心与半径 `lr`）按中心缩放因子精准映射，确保 `pen` 放大后在可见笔迹外沿 `eraserRadius` 内准确命中、超出可见外沿不命中，100% 保持 `browser-itemzoom.cjs` 断言通过。
+
+### 5.3 控制点形态与拖拽规则
+
+当某对象被选中时，`#selection-svg` 渲染蓝色主选框（`#2589ff`，线宽 `1.5 / zoom` 抵消画布缩放）与白色圆心蓝边控制柄（视觉半径 `4.5 / zoom`，点击热区 `9 / zoom`）：
 
 | 对象类型 | 选框形态 | 控制点配置 | 拖拽控制点行为 |
 | --- | --- | --- | --- |
-| `line`、`arrow`、新版 `hl` | 无冗余外框（仅高亮细指引线） | **2 个端点柄**（`start`、`end`） | 拖哪端改哪端坐标；`line`/`arrow` 按 `Shift` 吸附 45°；`hl` 保持近水平自动拉平 |
+| `line`、`arrow`、新版 `hl` | 仅高亮细指引线（无冗余外框） | **2 个端点柄**（`start`、`end`） | 拖哪端改哪端坐标；`line`/`arrow` 按 `Shift` 吸附 45°；`hl` 保持近水平自动拉平 |
 | `rect`、`ellipse`、`ruler` | 虚线外框 | **8 向控制点**（`nw,n,ne,e,se,s,sw,w`） | 拖边单轴调整，拖角双轴调整；按 `Shift` 锁正方形/正圆；支持反向越过对边翻转（最小边保护 `8px`） |
-| `pen`、老版 `hl` | 虚线包围盒 | **8 向控制点** | 按新旧包围盒比例映射重算所有 `points`（最小尺寸保护 `8px`）；拖角按 `Shift` 等比缩放 |
+| `pen`、老版 `hl` | 虚线包围盒 | **8 向控制点** | 按新旧包围盒比例重算所有 `points`（最小尺寸保护 `8px`）；拖角按 `Shift` 等比缩放 |
 | `step` | 紧贴圆周虚线框 | **4 角等比控制点** | 按鼠标到圆心距离调整 `radius`（范围 `10 ~ 36px`） |
 | `stamp`、`loupe` | 虚线外框 | **4 角恒等比控制点** | 始终保持 `natW / natH`（或 `w / h`）等比缩放，对角锚定防跳动，最小边 `16px` |
-| `note` | 跟随旋转角的虚线框 | **4 角等比字号柄 + 右中（`e`）宽度柄** | 拖四角按比例调节 `size`（`10 ~ 80px`）；拖右中柄调节 `maxWidth`（`80 ~ 960px`）自由控换行；双击便签立即进入文字编辑态 |
+| `note` | 跟随旋转角的虚线框 | **4 角等比字号柄 + 右中（`e`）宽度柄** | 拖四角按比例调节 `size`（`10 ~ 80px`）并同步缩放 `maxWidth`；拖右中柄调节 `maxWidth`（`80 ~ 960px`）自由控换行；双击便签立即进入文字编辑态 |
 
-### 5.3 带 `scale !== 1` 对象的编辑烘焙规则
+### 5.4 带 `scale !== 1` 对象的编辑烘焙规则（`WADrawGeom.bakeItemScale`）
 
-用户可能先用滚轮缩放模式（`wheelMode === 'zoom'`）给某对象设置了 `scale = 1.6`，之后又切到选择工具拖拽控制点：
 - **纯拖拽平移（Move）**：不烘焙 `scale`，直接给对象坐标加 `(dx, dy)`，与 `test/browser-itemzoom.cjs` 行为完全一致。
 - **拖拽控制点调整几何（Handle Resize）**：
-  - 鼠标按下开始拖拽前，记录对象完整 `beforeSnapshot`（含原 `scale`）；
-  - 若 `item.scale` 存在且 `Math.abs(item.scale - 1) > 1e-4`，调用 `WADrawGeom.bakeItemScale(item, measuredBox)` 将中心缩放一次性烘焙进真实逻辑坐标（`from/to`、`points`、`x/y/w/h`、`radius`、`size`），并将 `item.scale` 复位为 `1`；
-  - 随后的手柄拖拽完全在无倍率偏差的真实坐标上运行，手柄 100% 紧贴鼠标指针；
-  - 鼠标松开时把 `{ op: 'update', id, before: beforeSnapshot, after: clone(item) }` 压入 Undo 栈，`Ctrl+Z` 一键完整还原烘焙前的坐标与 `scale`。
+  - 按下控制柄瞬间记录对象完整 `beforeSnapshot`（含原 `scale`）；
+  - 若 `item.scale` 存在且 `Math.abs(item.scale - 1) > 1e-4`，调用 `bakeItemScale(item, measuredBox)` 将中心缩放一次性烘焙进真实逻辑坐标并将 `item.scale = 1`：
+    - `from`/`to` 类（`line`/`arrow`/`rect`/`ellipse`/`hl`/`ruler`）：绕 `(from+to)/2` 缩放两端点；
+    - `points` 类（`pen`/老 `hl`）：绕点集包围盒中心缩放所有点；
+    - `step`：`radius = clamp(radius * scale, 10, 36)`（圆心不变）；
+    - `stamp` / `loupe`：绕中心缩放 `w, h` 并更新左上角 `(x, y)`（`loupe` 换算回 `w, h`）；
+    - `note`：同步缩放 `size = clamp(Math.round((item.size || 19) * scale), 10, 80)` **与** `maxWidth = clamp(Math.round((item.maxWidth || 340) * scale), 80, 960)`，并按实测包围盒中心与缩放比例更新 `(x, y)`，避免放大型便签首次拉角烘焙时撞上默认 `340px` 宽度突然折行跳动！
+  - 松开手柄时把 `{ op: 'update', id, before: beforeSnapshot, after: clone(item) }` 压入 Undo 栈，`Ctrl+Z` 一键完整还原烘焙前的坐标与 `scale`。
 
-### 5.4 选中态键盘与鼠标快捷交互
+### 5.5 选中态快捷交互与同步刷新
 
-- **拖拽主体平移**：在已选中对象本体（或任意可选对象上按下并拖移）即可平滑移动；拖拽结束仅推入 1 条 `update` 事务。
-- **方向键微调**：选中对象时（非编辑便签态）按 `↑ ↓ ← →` 平移 `1px`，按住 `Shift + 方向键` 平移 `10px`（连续方向键防抖合并或每次压入可撤销事务；为简单清晰且可预测，每次独立微调压栈，若 400ms 内同方向键微调同一对象可合并为 1 条 `update` 事务，避免按 10 下箭头占满撤销栈！）。
-- **删除**：按 `Delete` 或 `Backspace`（非编辑便签态）或点击二级条删除按钮，立即删除选中对象并取消选中。
-- **退出层次（`Esc`）**：
-  - 编辑便签中 → 提交并退出文字编辑；
-  - 存在选中对象时 → 首次按 `Esc` 清除选中态（保留涂鸦模式）；
-  - 无选中对象时 → 正常发送 `exit-draw` 退出涂鸦模式（完全不破坏既有单次 `Esc` 退出用例，因为普通绘图工具画完图形后**不自动选中**；只有主动使用选择工具点选或粘贴 `stamp` 后才存在选中对象）。
-- **右键快捷键保留**：任何绘图工具下右键单个对象（包括 `stamp`、`step`、`line`、`ellipse`）继续支持一键快捷删除（纳入 Undo 栈）。
-- **便签兼容保护**：保留便签在非 `select` 工具下（除 `eraser` 外）左键直接拖动、双击改字、滚轮调字号的既有交互（确保 `test/browser-itemzoom.cjs` 全绿）。
+- **方向键微调**：选中态（非编辑便签）按 `↑ ↓ ← →` 平移 `1px`，按 `Shift + 方向键` 平移 `10px`，压入带 `mergeKey: 'nudge:' + id` 的 `update` 事务（400ms 内同对象连续微调自动合并为 1 条撤销步）。
+- **删除**：按 `Delete` / `Backspace`（非编辑便签）或点击二级条删除按钮，删除选中对象并清除选中态。
+- **退出层次（`Esc`）**：编辑便签中 → 提交并退出编辑；存在选中对象 → 首次 `Esc` 清除选中态（保留涂鸦模式）；无选中对象 → 正常发送 `exit-draw` 退出涂鸦模式。（注：普通绘图工具画完图形后**不自动选中**，保持单次 `Esc` 即可退出涂鸦的原有直觉与测试兼容。）
+- **选框与按钮联动刷新**：凡触发 Undo、Redo、白板扩纸（`shiftAllItems`）、白板/贴图缩放（`onZoomChanged`）、窗口 `applyRegions` 或对象被删除时，必须同步调用 `selectionLayer.refresh()`（若选中对象已不存在则自动清除）与 `syncHistoryButtons()`。
 
 ---
 
@@ -239,57 +283,53 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
 
 ### 6.1 布局结构：「主胶囊条 `#toolbar` + 二级属性条 `#sub-toolbar`」
 
-严格遵守 `test/e2e-responsive-toolbar.js` 对 `900px / 600px / 420px / 320px` 四档宽度的硬断言：
+严格满足 `test/e2e-responsive-toolbar.js` 对 `900px / 600px / 420px / 320px` 四档宽度的硬断言，并避免真实中间宽度（如 `520~579px`）发生溢出：
 
-1. **主胶囊条 `#toolbar`（顶部 `top: 10px` 居中）**：
+1. **主胶囊条 `#toolbar`（顶部 `top: 10px` 居中，高 `42px`）**：
    - 新增 **2 个高频入口**：
      - `select`（选择工具，位于 `#wheel-mode` 之后、`pen` 之前，线性指针 SVG 图标，`title="选择与编辑 (V)"`）；
      - `redo`（重做按钮，位于 `#undo` 右侧，线性向右弯箭头 SVG 图标，`title="重做 (Ctrl+Y / Ctrl+Shift+Z)"`）。
-   - 四档响应式像素预算（以实测最大宽度计，留足余量绝不溢出）：
+   - **分档阈值优化**：`applyToolbarTier()` 使用 **`720 / 580 / 340`** 断点（`width >= 720 ? 'wide' : width >= 580 ? 'medium' : width >= 340 ? 'narrow' : 'tiny'`），严格对齐测试点 `900=wide`、`600=medium`、`420=narrow`、`320=tiny`，同时让 `520~579px` 真实窄窗提前落入 `narrow` 彻底杜绝横向溢出：
 
 | 档位 | 视口宽度 | 主条可见项 | 按钮/色块规格 | 预估主条总宽 | `e2e-responsive-toolbar.js` 校验 |
 | --- | --- | --- | --- | :---: | --- |
-| `wide` | `≥ 720px` | 全部主条项（含 `appName`、`select`、原 8 工具、`colors`、`eyedropper`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `30px`，色块 `16px` | ~`655px` | 900px 稳健 `fits = true`，`appNameVisible = true`，`!moreVisible` |
-| `medium` | `520 ~ 719px` | 隐藏 `appName`，保留 `select` + 原 8 工具 + `colors` + `eyedropper` + `shot` + `undo` + `redo` + `clear` + `done` | 按钮收紧为 `25px`，色块 `13px`，gap `1px` | ~`558px` | 600px 稳健 `fits = true`（余量 > 40px），`!appNameVisible` |
-| `narrow` | `340 ~ 519px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect,hl,note,eraser`) + `undo` + `more-toggle` + `done`（`redo`、`ruler`、`loupe`、`colors`、`eyedropper`、`shot`、`clear` 收进 `#more-panel`） | 按钮 `26px` | ~`318px` | 420px 稳健 `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
-| `tiny` | `< 340px` | 同 `narrow` | 按钮 `24px`，`done` 紧凑内边距 `0 6px` | ~`292px` | 320px 稳健 `fits = true`（余量 > 25px），`coreVisible & undo & done` 全绿 |
+| `wide` | `≥ 720px` | 全部主条项（含 `appName`、`select`、原 8 工具、`colors`、`eyedropper`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `30px`，色块 `16px` | ~`655px` | 900px `fits = true`，`appNameVisible = true`，`!moreVisible` |
+| `medium` | `580 ~ 719px` | 隐藏 `appName`，保留 `select` + 原 8 工具 + `colors` + `eyedropper` + `shot` + `undo` + `redo` + `clear` + `done` | 按钮 `25px`，色块 `13px`，gap `1px` | ~`558px`（白板含 `×` 约 `582px`，600px 下仍有余量） | 600px `fits = true`，`!appNameVisible` |
+| `narrow` | `340 ~ 579px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect,hl,note,eraser`) + `undo` + `more-toggle` + `done`（`redo`、`ruler`、`loupe`、`colors`、`eyedropper`、`shot`、`clear` 收进 `#more-panel`） | 按钮 `26px` | ~`318px` | 420px `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
+| `tiny` | `< 340px` | 同 `narrow`（独立白板/贴图在 `tiny` 档顺手将 `wheel-mode` 收入 `#more-panel` 给 `#board-close` 腾出 25px 宽裕空间） | 按钮 `24px`，`done` 紧凑内边距 `0 6px` | ~`292px` | 320px `fits = true`，`coreVisible & undo & done` 全绿 |
 
-   > 额外注意：白板/贴图模式下主条右侧还显示 `#board-close`（`×`），在 `tiny (320px)` 下多 `24px` 后总宽约 `316px < 320px`（贴图极窄时也可将 `wheel-mode` 在 `surfaceKind !== 'window' && tier === 'tiny'` 时收入 `#more-panel` 留出额外 25px 安全余量！）。
-
-2. **二级属性条 `#sub-toolbar`（紧贴主条下方 `top: 52px` 居中，独立胶囊，不影响 `#toolbar` 宽度）**：
-   - 采用与 `#toolbar` 一致的暗色液态玻璃质感（高 `32px`，圆角胶囊，`z-index: 17`，当 `#more-panel` 打开时 `#more-panel` `z-index: 20` 位于其上不互挡）。
-   - 仅在 `mode === 'draw'` 时随主条同步显现；`body.shooting` 截图时强制 `visibility: hidden !important`；`mode === 'view'` 隐藏。
+2. **二级属性条 `#sub-toolbar`（位于主条下方 `top: 58px` 居中，独立胶囊，不计入 `#toolbar` 宽度）**：
+   - 采用与 `#toolbar` 一致的暗色液态玻璃质感（高 `32px`，圆角胶囊，`z-index: 17`；`#more-panel` 位于 `top: 58px; z-index: 20` 打开时平滑盖在 `#sub-toolbar` 之上不互挡；`#ink-badge` 移至 `top: 96px` 避让）。
+   - **重要显示与穿透边界**：`#sub-toolbar` **不加 `.hoverable` 类**（避免在 `window` 模式 `view` 态触发穿透检测）；仅在 `body.draw` 显示，`body.view` 强制 `opacity: 0; visibility: hidden; pointer-events: none`；`body.shooting` 截图时强制 `visibility: hidden !important`。
+   - **宿主事件排除清单同步**：`overlay/board-shell.js` 的 `surfaceEl` `mousedown`/`dblclick` 排除列表以及 `overlay/overlay.js` 的 `wheelMode === 'zoom'` 排除列表**必须**加入 `#sub-toolbar`。
    - **固定分区（自左向右）**：
-     1. **扩展图形快切组**：`直线 (L)`（`data-tool="line"`）、`椭圆 (O)`（`data-tool="ellipse"`）、`序号气泡 ① (N)`（`data-tool="step"`）；
+     1. **扩展图形快切组**：`直线 (L)`（`data-tool="line"`）、`椭圆 (O)`（`data-tool="ellipse"`）、`序号气泡 ① (N)`（`data-tool="step"`），绑定 `selectTool(...)` 事件；
      2. 分隔线；
-     3. **线条粗细 4 档**：4 枚大小递增圆点按钮（`data-width="s|m|l|xl"`），点击切粗细/字号/气泡尺寸；
+     3. **线条粗细 4 档**：4 枚大小递增圆点按钮（`data-width="s|m|l|xl"`）；
      4. 分隔线；
-     5. **风格切换分段胶囊**：`规整` / `手绘`（`data-style="clean|sketch"`），默认高亮 `'clean'`；
+     5. **风格切换分段胶囊**：`规整` / `手绘`（`data-style="clean|sketch"`）；
      6. **选中上下文动态区（`#sel-actions`，仅当 `selectedId !== null` 时显示）**：
         - 若选中对象为 `step`：显示编号步进控件 `−` / 当前数字 / `+`；
         - 选中任意对象：显示 `删除 (Del)` 图标按钮。
-   - **窄窗适应**：`max-width: calc(100vw - 12px); flex-wrap: wrap;` —— 在 320px 极窄贴图上自然折成两行紧凑居中，绝不溢出裁切。
-   - **徽标位置避让**：`#ink-badge` 在 `draw` 模式下移至 `top: 90px`（避开 `#sub-toolbar` 不重叠）。
+   - **`placeInk()` 越界修复**：`placeInk()` 显式检查 `const inToolbar = !!(btn && btn.closest('#toolbar'));`，当激活工具在 `#sub-toolbar` 或 `#more-panel` 时隐藏主条 `#tool-ink`（`opacity = '0'`），由二级条按钮自身 `.active` 高亮呈现；同时 `#more-toggle.active` 仅针对 `btn.closest('#more-panel')` 生效。
+   - **窄窗适应**：`max-width: calc(100vw - 12px); flex-wrap: wrap;` —— 在 `320px` 极窄贴图上优雅折行居中不溢出。
 
-### 6.2 快捷键映射（完全兼容旧测试）
+### 6.2 快捷键映射与防误触规则
 
-仅在 `mode === 'draw'` 且当前焦点不在 `contentEditable` 便签内时生效：
+仅在 `mode === 'draw'` 且当前焦点不在 `isContentEditable` 便签内时生效：
 
-| 快捷键 | 行为 | 兼容说明 |
+| 快捷键 | 行为 | 兼容与防误触要求 |
 | --- | --- | --- |
-| `1` ~ `8` | `pen`, `arrow`, `rect`, `hl`, `note`, `eraser`, `ruler`, `loupe` | **100% 保持原顺序**（`7` 必须为 `ruler`，兼容 `browser-itemzoom.cjs`） |
-| `V` | 切换「选择与编辑（`select`）」 | 对标 Snipaste / Figma |
-| `L` | 切换「直线（`line`）」 | — |
-| `O` | 切换「椭圆（`ellipse`）」 | — |
-| `N` | 切换「序号气泡（`step`）」 | — |
-| `Ctrl+Z` | 撤销（Undo） | 编辑便签时放行原生文本撤销 |
-| `Ctrl+Y` / `Ctrl+Shift+Z` | 重做（Redo） | 编辑便签时放行原生文本重做 |
-| `Ctrl+V` | 画布内粘贴图片贴片或文本便签 | 编辑便签时放行原生文本粘贴 |
-| `Delete` / `Backspace` | 删除当前选中对象 | 无选中对象或编辑便签时忽略 |
-| `↑ ↓ ← →` / `Shift+方向键` | 选中对象微调 `1px` / `10px` | 仅选中态生效 |
+| `1` ~ `8` | `pen`, `arrow`, `rect`, `hl`, `note`, `eraser`, `ruler`, `loupe` | **100% 保持原顺序**（`7` 必须为 `ruler`，兼容 `browser-itemzoom.cjs`）；需校验 `!e.ctrlKey && !e.metaKey && !e.altKey` |
+| `V` / `L` / `O` / `N` | `select` / `line` / `ellipse` / `step` | 必须校验 `!e.ctrlKey && !e.metaKey && !e.altKey`（不拦截 `Ctrl+V` 等组合键） |
+| `Ctrl+Shift+Z` / `Ctrl+Y` | 重做（Redo） | **`Ctrl+Shift+Z` 必须排在 `Ctrl+Z` 之前判断**，执行 `e.preventDefault()` |
+| `Ctrl+Z` | 撤销（Undo） | 仅 `!e.shiftKey && !e.altKey` 时生效，执行 `e.preventDefault()`；编辑便签放行原生撤销 |
+| `Ctrl+V` | 画布内粘贴图片贴片或文本便签 | 忽略 `e.repeat`（防长按连续写盘），执行 `e.preventDefault()`；编辑便签放行原生文本粘贴 |
+| `Delete` / `Backspace` | 删除当前选中对象 | 仅选中态且非编辑便签生效 |
+| `↑ ↓ ← →` / `Shift+方向键` | 选中对象微调 `1px` / `10px` | 仅选中态且非编辑便签生效，执行 `e.preventDefault()` |
 | `Esc` | 退出便签编辑 → 取消对象选中 → 退出涂鸦模式 | 逐级递进 |
 
-> 注：滚轮切工具模式（`wheelMode === 'tool'`）按扩充工具序 `['select', 'pen', 'line', 'arrow', 'rect', 'ellipse', 'hl', 'note', 'step', 'eraser', 'ruler', 'loupe']` 循环；数字键 `1~8` 走独立常量 `NUMBER_TOOLS = ['pen', 'arrow', 'rect', 'hl', 'note', 'eraser', 'ruler', 'loupe']` 永不偏移。
+> 注：滚轮切工具模式（`wheelMode === 'tool'`）按扩充工具序 `['select', 'pen', 'line', 'arrow', 'rect', 'ellipse', 'hl', 'note', 'step', 'eraser', 'ruler', 'loupe']` 循环；数字键 `1~8` 走独立常量 `NUMBER_TOOLS` 永不偏移。
 
 ---
 
@@ -301,28 +341,31 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
 const history = createHistory({ maxSteps: 100 });
 ```
 
-每条历史记录（`entry`）均为不可变纯数据快照（通过深拷贝隔离后续就地修改）：
+每条历史记录（`entry`）均为深拷贝隔离的不可变纯数据快照：
 - `{ op: 'add', item, index }`
 - `{ op: 'del', item, index }`
 - `{ op: 'update', id, before, after, mergeKey?, ts? }`
 - `{ op: 'clear', items }`
 
 核心方法：
-- `push(entry)`：压入 `undoStack` 并清空 `redoStack`；若 `entry.mergeKey` 与栈顶 `update` 的 `mergeKey` 相同且 `entry.ts - top.ts <= 400`（如连续按方向键微调或连续滚轮改便签字号），则仅更新栈顶 `after` 与 `ts`；超出 `maxSteps` 时丢弃最旧记录。
-  - **关键兼容说明**：单条标注滚轮缩放（`wheelMode === 'zoom'`）**不设置 `mergeKey`**，确保每次滚轮缩放独立入栈，完全符合 `test/browser-itemzoom.cjs` 中「连续滚动两次、连续按两次 `Ctrl+Z` 逐级还原」的精确断言！
-- `undo(items)` → 返回 `{ changed, items, affectedId, op }`，并把逆向/正向事务移入 `redoStack`。
+- `push(entry)`：压入 `undoStack` 并清空 `redoStack`；若 `entry.mergeKey` 与栈顶 `update` 的 `mergeKey` 相同且 `entry.ts - top.ts <= 400`（如方向键微调或滚轮改便签字号），则仅合并更新栈顶 `after` 与 `ts`；超出 `maxSteps` 时丢弃最旧记录。
+  - **兼容红线**：单条标注滚轮缩放（`wheelMode === 'zoom'`）**不设 `mergeKey`**，每次滚轮缩放独立入栈，完全匹配 `test/browser-itemzoom.cjs` 逐级 `Ctrl+Z` 还原断言。
+- `undo(items)` → 返回 `{ changed, items, affectedId, op }`，并将记录移入 `redoStack`。
 - `redo(items)` → 返回 `{ changed, items, affectedId, op }`，并移回 `undoStack`。
-- `shiftAll(dx, dy, shiftFn)` → 白板拉左/上边扩纸平移所有坐标时，同步对 `undoStack` 与 `redoStack` 中的所有快照坐标调用 `shiftFn(item, dx, dy)`，保证扩纸后的 Undo/Redo 坐标严丝合缝。
+- `shiftAll(dx, dy, shiftFn)` → 白板拉左/上边扩纸平移所有坐标时，同步对 `undoStack` 与 `redoStack` 中的所有快照坐标调用 `shiftFn(item, dx, dy)`。
 - `reset()` / `canUndo()` / `canRedo()` / `counts()`。
+  - 每次收到 `init`（含 `checkTitle` 窗口切换标签页、测试重载 fixture）必须调用 `history.reset()` 并清空 `selectedId`，彻底杜绝跨标签页串栈。
 
-### 7.2 各类编辑事务与 Undo/Redo 覆盖矩阵
+### 7.2 便签编辑与全操作历史事务分流规则
 
-| 操作 | 事务类型 | 备注 |
-| --- | --- | --- |
-| 新画笔迹 / 直线 / 箭头 / 矩形 / 椭圆 / 荧光笔 / 标尺 / 气泡 / 放大镜 / 粘贴贴片 / 新建非空便签 | `add` | 便签创建时若编辑完为空则不入栈；编辑出非空文字时提交 `add` |
-| 右键删除 / 橡皮擦除 / `Delete` 删除 / 二级条删除 | `del` | 保留原 `index`，Undo 后恢复原始 Z 序位置 |
-| 选择拖移 / 控制点改几何（含 `scale` 烘焙）/ 改色 / 改粗细 / 切风格 / 改序号 / 便签改字 / 便签滚轮改字号 / 单条滚轮缩放 | `update` | 完整保存 `before` 与 `after` 快照 |
-| 点击「清空」按钮 | `clear` | 保存清空前全部 `items`，`Ctrl+Z` 完整救回 |
+- **便签 `editNote(div, item, { isNew = false } = {})` 事务分流**：
+  - `isNew === true`（用户刚点击画布新建空便签，尚未入历史栈）：提交时若 `text.trim()` 为空，静默移除 DOM 与 `items`、**不入栈也不标脏**；若非空，压入 `{ op: 'add', item: clone(item), index }` 并保存。
+  - `isNew === false`（双击或调用 `editNote` 编辑已有便签，保持 `test/e2e-board.js` 直接调用 `editNote(div, item)` 兼容）：进入编辑前记录 `beforeSnapshot = clone(item)`；提交时若 `text.trim()` 为空，从 `items` 移除并压入 `{ op: 'del', item: beforeSnapshot, index }`；若文字有变动，压入 `{ op: 'update', id: item.id, before: beforeSnapshot, after: clone(item) }`；未变动则不入栈。
+- **其余操作**：
+  - 新画任意对象 / 粘贴贴片 / 粘贴文本便签 → `add`；
+  - 右键删除 / 橡皮擦除 / `Delete` 删除 / 二级条删除 → `del`（保留原 `index`）；
+  - 选择拖移 / 控制点改几何（含 `scale` 烘焙）/ 改色 / 改粗细 / 切风格 / 改序号 / 便签滚轮改字号 / 单条滚轮缩放 → `update`；
+  - 点击「清空」按钮 → `clear`（`Ctrl+Z` 完整救回全部对象，`Ctrl+Y` 重做清空）。
 
 ---
 
@@ -336,79 +379,82 @@ const history = createHistory({ maxSteps: 100 });
 
 两类文件通过命名前缀 `img_` vs `item_` 清晰隔离，避免回收逻辑误删贴图底图。
 
-### 8.2 `src/canvas-store.js` 新增 API
+### 8.2 `src/canvas-store.js` & `src/store.js` 新增 API 与回收安全边界
 
-1. **`saveItemAsset(pngBuffer)`**：
+1. **`src/store.js`**：在原有 `{ load, save }` 基础上增补导出 `loadAll`（返回全部窗口标注字典拷贝），供启动资产 GC 汇总窗口标注引用的 `stamp.assetFile`（`main.js` 调用时须带 `typeof store.loadAll === 'function'` 守卫，兼容 `unit-shot-notifications.cjs` 的 `{}` stub）。
+2. **`canvasStore.saveItemAsset(pngBuffer)`**：
    - 生成唯一文件名 `item_${Date.now()}_${randomBytes(3).toString('hex')}.png`，原子写入 `assets/<name>`，返回相对路径 `'assets/item_....png'`。
-2. **`loadItemAssets(items)`**：
-   - 遍历 `items`，收集所有 `type === 'stamp' && typeof it.assetFile === 'string'` 的唯一 `assetFile`（校验路径规范，拒绝 `..` 路径穿越，仅允许 `assets/item_*.png`），读取磁盘 PNG 并编码为 `data:image/png;base64,...`，返回 `{ [assetFile]: dataURL }` 映射表；磁盘文件不存在时跳过该 key（供渲染层优雅展示占位）。
-3. **`extractItemAssetFiles(items)`**：
-   - 纯函数，从任意 `items` 数组中提取全部引用的 `stamp.assetFile` 集合（`Set<string>`）。
-4. **`filterPersistable(items)` 增强**：
+3. **`canvasStore.loadItemAssets(items)`**：
+   - 遍历 `items`，收集所有 `type === 'stamp' && typeof it.assetFile === 'string'` 的唯一 `assetFile`（严格校验正则 `/^assets\/item_[a-zA-Z0-9_-]+\.png$/`，拒绝任何 `..` 或越权路径），读取磁盘 PNG 转 `data:image/png;base64,...`，返回 `{ [assetFile]: dataURL }`；磁盘文件不存在时跳过该 key（渲染层展示缺失占位）。
+4. **`canvasStore.extractItemAssetFiles(items)`**：
+   - 纯函数，从任意 `items` 数组中提取全部引用的合法 `stamp.assetFile` 集合（`Set<string>`）。
+5. **`canvasStore.filterPersistable(items)` 增强**：
    - 保持过滤 `type === 'loupe'`；
-   - 对 `type === 'stamp'` 对象拷贝并剥离任何瞬态 `dataURL` 字段（如果存在），确保磁盘 JSON 永不写入大块 base64。
-5. **`pruneOrphanItemAssets(extraReferencedFiles = [])`**：
+   - 对 `type === 'stamp'` 对象拷贝并剥离任何瞬态 `dataURL` 字段，确保磁盘 JSON 永不写入大块 base64；
+   - `main.js` 的 `annotations-changed` 窗口标注分支同步改为先经 `canvasStore.filterPersistable(items)` 清洗后再传给 `store.save(o.storeKey, clean)`，杜绝 `loupe` 或瞬态字段渗入 `data/annotations.json`。
+6. **`canvasStore.pruneOrphanItemAssets(extraReferencedFiles = [])` 与安全回收时机**：
    - 扫描 `assets/` 下所有匹配 `/^item_.*\.png$/` 的文件；
-   - 收集所有仍在引用的 `assetFile` 集合：
-     1. 磁盘 `data/canvases/items/*.json` 中所有画布的 `stamp.assetFile`；
-     2. 调用方传入的 `extraReferencedFiles`（包括 `store.loadAll()` 全部窗口标注的引用 + 所有当前打开中的 `boards` 和 `overlays` 内存 items 引用）。
-   - 删除不在引用集合中的孤立 `assets/item_*.png`，返回删除计数。
-   - **安全原则**：会话内删除或清空某 `stamp` 后**不立即删磁盘文件**（确保用户随时可用 `Ctrl+Z` 秒撤销找回）；仅在 **应用启动恢复完成后异步执行一次** 及 **`deleteCanvas(id)` 彻底删除画布后（带上全部活跃与窗口引用表）** 执行安全回收。
+   - 汇总全部活跃引用集合：磁盘 `data/canvases/items/*.json` 中所有画布的 `stamp.assetFile` + 调用方传入的 `extraReferencedFiles`（包括 `store.loadAll()` 全部窗口标注的引用 + 所有当前打开中的 `boards` 和 `overlays` 内存 items 引用）；
+   - 仅删除完全无引用的孤立 `assets/item_*.png`，绝不触碰任何 `assets/img_*.png` 底图。
+   - **强数据安全红线**：**禁止**在 `saveBoard` 因白板被清空而自动调用 `deleteCanvas(id)` 时隐式触发 `pruneOrphanItemAssets`（否则用户清空含 `stamp` 的白板 350ms 后，按 `Ctrl+Z` 救回并在重启后会丢失图片！）。`pruneOrphanItemAssets` 仅在以下两个绝对安全时机执行：
+     1. 应用启动完成 `restorePinnedCanvases()` 后异步执行一次（非 `WA_TEST` 模式，且带全部窗口标注与刚恢复的画布引用）；
+     2. 未来子项目 C 用户显式点击「彻底删除历史画布」并关闭对应窗口后执行。
 
-### 8.3 主进程与渲染层粘贴协同协议（统一 `ipcMain.on`）
+### 8.3 主进程与渲染层协同协议（统一 `ipcMain.on` + 依赖注入）
 
-1. **样式偏好同步**：
+1. **样式偏好同步与依赖注入**：
    - `settings.json` 新增键 `drawStyle`（`'clean' | 'sketch'`，默认 `'clean'`）。
+   - `createPinManager` 新增依赖注入选项 `getDrawStyle`（默认返回 `'clean'`），严守 `AGENTS.md` §4.2 不在 `src/` 顶层直接 `require('./settings')`。
    - `init` 载荷（`main.js` 的 `createOverlay`/`checkTitle` 与 `pinManager` 的 `spawnBoardWindow`）新增两个可选字段：
-     - `drawStyle: settings.get('drawStyle', 'clean')`
+     - `drawStyle: getDrawStyle()`
      - `itemAssets: canvasStore.loadItemAssets(items)`
    - R → M：`draw-style-changed` `{ style }` → 校验为 `'clean' | 'sketch'` 后调用 `settings.set('drawStyle', style)`，并向所有已加载的 `overlays` 与 `boards` 广播 M → R `draw-style-updated` `{ style }`。
 2. **画布内粘贴（`Ctrl+V`）**：
    - R → M：`canvas-paste-request` `{ requestId, pointer, canvasSize }`
-     - 渲染层仅在 `mode === 'draw'` 且焦点不在 `isContentEditable` 便签内时拦截 `Ctrl+V` 并发送请求。
-   - M 处理（复用辅助函数 `handleCanvasPaste(sender, payload)`）：
-     - 查找发送者所属窗口（`overlayOf(sender)` 或 `pinManager.findBySender(sender)`），读取该窗口所在显示器的 `scaleFactor`（默认 `1`）；
+     - 渲染层仅在 `mode === 'draw'`、非 `e.repeat` 且焦点不在 `isContentEditable` 便签内时拦截 `Ctrl+V` 并发送请求；
+     - `pointer`（最近一次画布内鼠标位置，未记录则为 `null`）与 `canvasSize` **均统一为逻辑画布坐标**（独立白板/贴图先经 `toCanvasPt` 转换并取 `boardShell.getCanvasSize()`；窗口标注取视口坐标与 `{ width: innerWidth, height: innerHeight }`）。
+   - M 处理（`handleCanvasPaste(sender, payload)`）：
+     - 识别发送者窗口（`overlayOf(sender)` 或 `pinManager.findBySender(sender)`），取该窗口所在显示器的 `scaleFactor`（默认 `1`）；
      - 读 `clipboard.readImage()`：
-       - 若非空：取物理像素 `sz = img.getSize()`，编码 `pngBuf = img.toPNG()`，调用 `canvasStore.saveItemAsset(pngBuf)` 写盘，换算逻辑尺寸 `logicalW = Math.max(16, Math.round(sz.width / dpr))`、`logicalH = Math.max(16, Math.round(sz.height / dpr))`，返回：
+       - 若非空：取物理像素 `sz = img.getSize()`，编码 `pngBuf = img.toPNG()`，调用 `canvasStore.saveItemAsset(pngBuf)` 写盘，换算逻辑尺寸 `logicalW = Math.max(16, Math.round(sz.width / dpr))`、`logicalH = Math.max(16, Math.round(sz.height / dpr))`，回传：
          `canvas-paste-result` `{ requestId, kind: 'image', assetFile, dataURL: 'data:image/png;base64,' + pngBuf.toString('base64'), natW: sz.width, natH: sz.height, logicalW, logicalH }`
        - 否则读 `clipboard.readText()`：
-         - 若 `text.trim()` 非空：返回 `canvas-paste-result` `{ requestId, kind: 'text', text }`
-         - 否则返回 `canvas-paste-result` `{ requestId, kind: 'empty' }`
+         - 若 `text.trim()` 非空：按最大 `2000` 字截断（对齐 `board-geom.js` 纯文本便签限制），回传 `canvas-paste-result` `{ requestId, kind: 'text', text: truncated }`
+         - 否则回传 `canvas-paste-result` `{ requestId, kind: 'empty' }`
    - 渲染层收到 `canvas-paste-result`：
      - **`kind === 'image'`**：
        - 将 `stampAssetMap.set(assetFile, dataURL)` 写入内存表；
-       - 计算初始放置尺寸：若 `logicalW` 或 `logicalH` 超过当前逻辑画布的 `60%`，按比例等比缩小至不超过 `60%`（且短边不小于 `24px`，极端细长图按原比例防拉扁）；
-       - 计算落点：若最近鼠标指针落在当前画布内则以指针为中心放置，否则居中于画布，并钳制在画布可见范围内（连续多次在同一位置粘贴追加 `+16, +16` 阶梯错位）；
-       - 创建 `stamp` 对象压入 `items` 与 Undo 栈，触发自动保存与缩略图标脏，并**自动切到 `select` 工具且选中该新贴片**，底部提示 `已粘贴图片 · 可拖移或拉角缩放`。
+       - 计算初始逻辑尺寸：若 `logicalW` 或 `logicalH` 超过当前逻辑画布的 `60%`，按原比例等比缩小至不超过 `60%`（且当原图本身大于 `24px` 时保证短边不低于 `24px`，极端长图保留原比例不拉扁）；
+       - 计算落点：若 `pointer` 落在逻辑画布范围内则以 `pointer` 为中心，否则居中于逻辑画布，并钳制在画布可见范围内（连续多次在同一位置粘贴追加 `+16, +16` 阶梯错位）；
+       - 创建 `stamp` 对象压入 `items` 与 Undo 栈，触发保存与缩略图标脏，**自动切到 `select` 工具并选中该新贴片**，底部提示 `已粘贴图片 · 可拖移或拉角缩放`。
      - **`kind === 'text'`**：
-       - 在指针/画布中心创建采用当前 `drawStyle`、`color` 与当前字号档位的 `note`（长文本自动设合理 `maxWidth = Math.min(480, Math.max(220, Math.round(canvasW * 0.72)))`），压入 Undo 栈并触发保存，底部提示 `已粘贴文字便签`。
+       - 在指针/画布中心创建采用当前 `drawStyle`、`color` 与当前字号档位的 `note`（设合理 `maxWidth = Math.min(480, Math.max(220, Math.round(canvasW * 0.72)))`），压入 Undo 栈并触发保存，**自动切到 `select` 工具并选中该新便签**方便用户立即拖移摆位或改色，底部提示 `已粘贴文字便签`。
      - **`kind === 'empty'`**：
        - 底部提示 `剪贴板为空，无法粘贴`。
-
-> **沙箱兼容确认**：`main.js` 中对 `store.loadAll`（`src/store.js` 新增导出 `loadAll`）调用前须做 `typeof store.loadAll === 'function'` 守卫，因为 `test/unit-shot-notifications.cjs` 的 `vm` 沙箱将 `./src/store` stub 为 `{}`。
 
 ---
 
 ## 9. 离屏导出保真度升级（`overlay/export-canvas.js`）
 
-`WAExportCanvas.renderBoardPng(opts)` 新增可选参数 `stampAssets`（普通对象或 `Map`：`assetFile -> dataURL`），并按以下 5 项升级导出质量：
+`WAExportCanvas.renderBoardPng(opts)` 新增可选参数 `stampAssets`（普通对象或 `Map`：`assetFile -> dataURL`），并按以下规则全面升级导出保真度：
 
 1. **严格 5 层视觉对齐顺序**：
    - 第 1 层：底图（纯白 `#ffffff` 或 `bgImage` 无损原图）；
    - 第 2 层：`stamp` 局部图片贴片（从 `stampAssets` 读取原始高分辨率 `dataURL` 绘制，完整支持 `item.scale` 绕中心缩放，开启 `imageSmoothingEnabled = true`、`imageSmoothingQuality = 'high'`）；
+     - **缺失容错**：若某 `stamp` 在 `stampAssets` 中缺失或解码失败，绘制轻量虚线灰色占位框后继续渲染其余图层，**绝不抛出异常导致整图退化为低清 `capturePage`**；
    - 第 3 层：`hlLayer` 荧光笔 SVG（`globalCompositeOperation = 'multiply'`，确保划在贴片上的荧光笔与屏幕一致透出下方文字）；
    - 第 4 层：`inkLayer` SVG（含 `pen`/`line`/`arrow`/`rect`/`ellipse`/`ruler`/`step`）：
-     - SVG 内联 `<style>` 补充 `.arrow-head { stroke: none; }`、`.step-label { font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }` 与 `text { font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }`，确保实心箭尖与序号气泡导出零变形；
+     - SVG 内联 `<style>` 补充 `.arrow-head { stroke: none; }`、`.arrow-shaft { stroke-linecap: butt; }`、`.step-label { stroke: none; font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }` 与 `text { font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }`，结合 DOM 内联属性保证独立 SVG 100% 自包含；
    - 第 5 层：`loupe` 放大镜与 `note` 文字便签。
 2. **自定义与双风格便签字体对齐**：
    - 导出前执行 `if (document.fonts && document.fonts.ready) await document.fonts.ready;` 确保字体度量准确；
-   - `drawNote` 按 `item.style === 'clean'` 区分清晰无衬线体与手写体；
-   - **深浅底图清晰度增强**：绘制文字前先做柔和对比色外描边（常规深色字配 `rgba(255,255,255,0.68)` 描边，白色/极浅字配 `rgba(24,24,27,0.48)` 描边，`lineWidth = Math.max(2, fontSize * 0.14)`，`lineJoin = 'round'`），再填充主体文字，还原屏幕 `.note` 的高可读性。
+   - `drawNote` 按 `item.style === 'clean'` 区分清晰无衬线体（`600 ${fontSize}px "Segoe UI", "Microsoft YaHei", system-ui, sans-serif`）与手写体（`600 ${fontSize}px "Ink Free", "Segoe Print", "Microsoft YaHei", cursive, sans-serif`）；
+   - **深浅底图清晰度增强**：绘制文字前先做柔和对比色外描边（常规深色字配 `rgba(255,255,255,0.68)` 描边，亮度 `> 0.72` 的白/浅色字配 `rgba(24,24,27,0.48)` 描边，`lineWidth = Math.max(2, fontSize * 0.14)`，`lineJoin = 'round'`），再填充主体文字，还原屏幕 `.note` 的高可读性。
 3. **高品质抗锯齿与超大尺寸安全保护**：
    - 全流程开启 `ctx.imageSmoothingEnabled = true` 与 `ctx.imageSmoothingQuality = 'high'`；
    - 引入导出像素上限常量 `MAX_EXPORT_EDGE = 8192`、`MAX_EXPORT_PIXELS = 33554432`（约 33.5M 像素，4K 为 8.3M 远低于上限），当极端超大原图或高倍缩放超出 Chromium Canvas 安全分配阈值时，自动按统一比例钳制 `outW`/`outH`，避免静默输出空白 PNG。
-4. **单边渲染一致性校验**：
-   - `board-shell.js` 在调用 `renderBoardPng` 与 `renderThumbnail` 时自动通过 `host.getState()` 传入 `stampAssets`，确保历史库缩略图与高清导出均包含已粘贴的局部图片贴片。
+4. **缩略图与高清导出一致接入**：
+   - `overlay.js` 的 `ensureBoardShell` 宿主 `getState()` 返回 `stampAssets`（内存表快照），`board-shell.js` 在调用 `renderBoardPng` 与 `renderThumbnail` 时自动透传，确保历史库缩略图与导出 PNG 均完整呈现粘贴贴片。
 
 ---
 
@@ -419,10 +465,11 @@ const history = createHistory({ maxSteps: 100 });
 ### 10.1 新增纯 Node 单元测试
 
 1. **`test/unit-draw-geom.js`**（纯 Node，直接 `require('../src/draw-geom')`）：
-   - `clean` / `sketch` 双风格路径生成：`line`、`arrow`（含实心箭尖坐标校验与不戳穿缩进）、`rect`、`ellipse`、`step` 对比度配色、`Shift` 45° 吸附与正方形/正圆锁定；
-   - 精准命中测试：空心 `rect` 与 `ellipse` 仅边框命中、内部中心点不误命中；`line`/`arrow`/`pen`/`hl` 线段距离命中与容差缩放；`step` 实心圆命中；`note` 旋转反变换命中；带 `dy` 滚动偏移与 `scale` 对象的精准命中；
-   - 几何编辑：平移、端点拖移、8 向包围盒缩放（含反向翻转与最小边保护）、`pen` 折线比例缩放、`stamp` 四角恒等比缩放、`bakeItemScale` 烘焙精度；
-   - 序号递增 `nextStepNumber`（空画布、乱序、删尾、上限边界）。
+   - `clean` / `sketch` 双风格路径生成：`line`、`arrow`（实心箭尖坐标校验与短粗箭杆不戳穿缩进）、`rect`、`ellipse`、`step` 对比度配色、`Shift` 45° 吸附与正方形/正圆锁定；
+   - 精准点命中（`hitTestItems`）：空心 `rect` 与 `ellipse` 仅边框命中（含扁椭圆斜边验证）、内部中心点不误命中；`line`/`arrow`/`pen`/`hl` 线段距离命中与容差缩放；`step` 实心圆命中；`note` 旋转反变换命中；带 `dy` 滚动偏移与 `scale` 对象的精准命中；
+   - 精确几何橡皮擦（`hitTestCircle`）：空心框内部不误擦外框、`stamp` 受保护不被擦除、放大后笔迹外沿精确命中；
+   - 几何编辑：平移、端点拖移、8 向包围盒缩放（含反向翻转与最小边保护）、`pen` 折线比例缩放、`stamp` 四角恒等比缩放、`bakeItemScale` 对 `note`（同步 `size` + `maxWidth`）与图形的烘焙精度；
+   - 序号递增 `nextStepNumber`（空画布、乱序、删尾、上限 `999` 边界）。
 2. **`test/unit-draw-history.js`**（纯 Node，直接 `require('../src/draw-history')`）：
    - `add` / `del` / `update` / `clear` 的连续 Undo → Redo 往返幂等性；
    - 新操作压栈自动清空 `redoStack`；
@@ -433,24 +480,25 @@ const history = createHistory({ maxSteps: 100 });
    - `saveItemAsset` 原子写盘与唯一命名；
    - `loadItemAssets` 正常水合、缺失文件降级、路径穿越拦截；
    - `filterPersistable` 自动剥离 `stamp.dataURL`；
-   - `pruneOrphanItemAssets` 准确删除孤立 `item_*.png`、完整保留仍在画布/窗口标注引用的 `item_*.png` 且绝不误删 `img_*.png` 贴图底图。
+   - `pruneOrphanItemAssets` 准确删除孤立 `item_*.png`、完整保留仍在画布/窗口标注引用的 `item_*.png` 且绝不误删 `img_*.png` 贴图底图；
+   - 验证 `saveBoard` 清空白板删除分片时**不隐式删除** `assets/item_*.png`（保障清空后 `Ctrl+Z` 救回）。
 
 ### 10.2 新增 Electron E2E 测试
 
 4. **`test/e2e-drawing-engine.js`**（`WA_TEST=1` + 独立 `WA_CANVAS_DIR`，零数据污染）：
    - 白板进入涂鸦态：默认 `drawStyle === 'clean'`，验证二级属性条可见、直线(`L`)/椭圆(`O`)/序号(`N`)绘制与序号自动递增 ①→②→③；
    - 风格切换：`clean` ↔ `sketch` 切换触发持久化与广播；新建便签验证正体无倾斜 vs 手写体带倾斜；老存档无 `style` 字段保持 `sketch` 渲染；
-   - 对象选择与编辑：切 `select` (`V`) 选中空心方框边框（验证点框中心不误中框而能点中框内元素）、拖移平移、拖控制点改尺寸/端点、选中后改色/改粗细/切风格、方向键微调、`Delete` 删除；
+   - 对象选择与编辑：切 `select` (`V`) 选中空心方框边框（验证点框中心不误中框而能点中框内元素）、拖移平移、拖控制点改尺寸/端点（含带 `scale` 烘焙）、选中后改色/改粗细/切风格、方向键微调、`Delete` 删除；
    - 完整 Undo / Redo：验证新建/编辑/删除/清空的 `Ctrl+Z` 撤销与 `Ctrl+Y` / `Ctrl+Shift+Z` 重做，及 `#undo`/`#redo` 按钮禁用状态同步；
-   - 画布内 `Ctrl+V` 粘贴图片：向系统剪贴板写入测试 PNG，在涂鸦态发送 `Ctrl+V`，验证 `assets/item_*.png` 落盘、`items` 仅存轻量 `assetFile`（无 base64）、`#stamps` 位于 `#canvas` 之下、自动选中新贴片、关闭重载后贴片完整水合恢复；
-   - 离屏高清导出：在含 `stamp` 贴片 + 荧光笔 + `clean` 箭头 + `ellipse` + `step` 序号 + `clean` 便签的白板上触发 `WAExportCanvas.renderBoardPng`，校验导出 PNG 非空且尺寸/关键区域像素正确绘制（贴片像素、荧光笔叠加、箭头与气泡色块可见）。
+   - 画布内 `Ctrl+V` 粘贴图片：向系统剪贴板写入测试 PNG，在涂鸦态发送 `Ctrl+V`，验证 `assets/item_*.png` 落盘、`items` 仅存轻量 `assetFile`（无 base64）、`#stamps` 位于 `#canvas` 之下、自动选中新贴片、橡皮擦不误删 `stamp`、关闭重载后贴片完整水合恢复；
+   - 离屏高清导出：在含 `stamp` 贴片 + 荧光笔 + `clean` 箭头 + `ellipse` + `step` 序号 + `clean` 便签的白板上触发 `WAExportCanvas.renderBoardPng`，校验导出 PNG 非空且尺寸/关键区域像素正确绘制（贴片像素、荧光笔叠加、实心箭头与气泡色块可见）；并验证缺失 `stamp` 资产时导出优雅降级不报错。
 
 ### 10.3 全量回归基线（合入 `dev` 前必全绿）
 
 - 全部纯 Node 单元测试：`test/unit-*`（含 `node --expose-gc test/unit-shot-notifications.cjs`，确保 `main.js` 最小 `vm` 沙箱零报错）
 - 全部既有 + 新增 Electron E2E 测试：
   - `test/e2e-drawing-engine.js`（新增）
-  - `test/e2e-responsive-toolbar.js`（关键校验：900/600/420/320px 四档工具条零溢出！）
+  - `test/e2e-responsive-toolbar.js`（关键校验：900/600/420/320px 四档工具条零溢出）
   - `test/e2e-snip-pin.js`
   - `test/e2e-board.js`
   - `test/e2e-hotkeys-ui.js`
