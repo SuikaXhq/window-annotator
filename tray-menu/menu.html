@@ -66,12 +66,14 @@
 </head>
 <body>
   <div class="menu">
+    <div class="row" data-action="region-shot"><span class="ck"></span><span class="tx">区域截图</span><span class="sc" id="sc-region-shot">—</span></div>
+    <div class="row" data-action="paste-pin"><span class="ck"></span><span class="tx">剪贴板贴图</span><span class="sc" id="sc-paste-pin">—</span></div>
     <div class="row" data-action="new-board"><span class="ck"></span><span class="tx">新建悬浮白板</span><span class="sc" id="sc-new-board">—</span></div>
     <div class="row info"><span class="ck"></span><span class="tx">标注当前窗口</span><span class="sc" id="sc-annotate">—</span></div>
     <div class="row info"><span class="ck"></span><span class="tx">退出程序</span><span class="sc" id="sc-quit">—</span></div>
     <div class="sep"></div>
     <div class="row" data-action="visibility"><span class="ck"></span><span class="tx" id="tx-visibility">隐藏工具栏和标注</span><span class="sc" id="sc-visibility">—</span></div>
-    <div class="row" id="row-clear-ct" data-action="clear-click-through" hidden><span class="ck"></span><span class="tx" id="tx-clear-ct">解除所有白板穿透</span></div>
+    <div class="row" id="row-clear-ct" data-action="clear-click-through" hidden><span class="ck"></span><span class="tx" id="tx-clear-ct">解除所有画布穿透</span></div>
     <div class="row" data-action="open-hotkeys"><span class="ck"></span><span class="tx">快捷键设置…</span></div>
     <div class="row" id="row-autostart" data-action="autostart"><span class="ck">✓</span><span class="tx">开机自动启动</span></div>
     <div class="row" id="row-follow" data-action="follow"><span class="ck">✓</span><span class="tx">跟随页面滚动</span></div>
@@ -100,6 +102,8 @@
   function setOn(id, on) { document.getElementById(id).classList.toggle('on', !!on); }
 
   ipcRenderer.on('menu-state', (e, s) => {
+    document.getElementById('sc-region-shot').textContent = s.regionShotKey || '—';
+    document.getElementById('sc-paste-pin').textContent = s.pastePinKey || '—';
     document.getElementById('sc-new-board').textContent = s.newBoardKey || '—';
     document.getElementById('sc-annotate').textContent = s.annotateKey || '—';
     document.getElementById('sc-quit').textContent = s.quitKey || '—';
@@ -112,7 +116,7 @@
     const ctRow = document.getElementById('row-clear-ct');
     if (ctRow) {
       ctRow.hidden = ctCount <= 0;
-      document.getElementById('tx-clear-ct').textContent = ctCount > 0 ? `解除所有白板穿透 (${ctCount})` : '解除所有白板穿透';
+      document.getElementById('tx-clear-ct').textContent = ctCount > 0 ? `解除所有画布穿透 (${ctCount})` : '解除所有画布穿透';
     }
     document.getElementById('tx-version').textContent = s.version ? '当前版本 ' + s.version : 'Window Annotator';
     document.getElementById('tx-update').textContent = s.updateLabel || '检查更新…';

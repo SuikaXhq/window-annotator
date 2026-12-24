@@ -22,18 +22,19 @@ const moreToggle = document.getElementById('more-toggle');
 const morePanel = document.getElementById('more-panel');
 
 let mode = 'view';        // view | draw
-let surfaceKind = 'window'; // 'window'（透明窗口标注）| 'board'（独立纯白悬浮白板）
-let boardZoom = 1;          // 仅 board 模式使用：当前视图缩放倍率
-let boardShell = null;      // 仅 board 模式激活：独立白板外壳控制器
+let surfaceKind = 'window'; // 'window'（透明窗口标注）| 'board'（独立纯白悬浮白板）| 'image'（独立悬浮图片贴图）
+let boardZoom = 1;          // 仅 board / image 模式使用：当前视图缩放倍率
+let boardShell = null;      // 仅 board / image 模式激活：独立画布外壳控制器
 let tool = 'pen';         // pen | arrow | rect | hl | note | eraser
 let color = 'red';
 let items = [];           // 标注对象:坐标=画下那刻的窗口本地坐标;roff0=落笔所在滚动区当时的位移(跟随基准)
 let undoStack = [];
 let nextId = 1;
 
-// 屏幕视口坐标 -> 逻辑画布坐标（窗口标注恒等；白板模式除以当前 zoom）。
-const toCanvasPt = (x, y) => (surfaceKind === 'board' ? [x / boardZoom, y / boardZoom] : [x, y]);
-const scaleFactorForInput = () => (surfaceKind === 'board' ? boardZoom : 1);
+const isPinSurface = () => surfaceKind === 'board' || surfaceKind === 'image';
+// 屏幕视口坐标 -> 逻辑画布坐标（窗口标注恒等；独立画布模式除以当前 zoom）。
+const toCanvasPt = (x, y) => (isPinSurface() ? [x / boardZoom, y / boardZoom] : [x, y]);
+const scaleFactorForInput = () => (isPinSurface() ? boardZoom : 1);
 
 // 多区跟随:主进程每帧发来当前所有可滚动区 [{key, rect{x,y,w,h}, off}](浮层本地 DIP)。
 // 每条标注按"落笔点落在哪块区"归属,渲染时按那块区(缓动后)的位移整体上移;不在任何区就钉在窗口上。
@@ -262,6 +263,9 @@ function makeNote(item) {
   div.style.left = item.x + 'px';
   div.style.top = item.y + 'px';
   div.style.fontSize = (item.size || 19) + 'px';
+  if (Number.isFinite(item.maxWidth) && item.maxWidth > 0) {
+    div.style.maxWidth = Math.round(item.maxWidth) + 'px';
+  }
   div.style.color = COLORS[item.color] || item.color;
   div.style.transform = `rotate(${item.rot}deg)`;
   div.title = '拖动移动 · 双击改字 · 滚轮缩放 · 选中后点颜色改色 · 右键删除';
@@ -966,6 +970,10 @@ document.getElementById('clear').addEventListener('click', () => {
   if (!items.length) return;
   items = []; undoStack = [];
   renderAll(); save();
+  // 图片贴图清空仅清矢量涂鸦保留底图，350ms 防抖后同步刷新纯净底图缩略图
+  if (surfaceKind === 'image' && boardShell && typeof boardShell.scheduleThumbRefresh === 'function') {
+    boardShell.scheduleThumbRefresh(350);
+  }
 });
 document.getElementById('done').addEventListener('click', () => ipcRenderer.send('exit-draw'));
 document.getElementById('chip').addEventListener('click', () => ipcRenderer.send('enter-draw'));
@@ -1007,7 +1015,7 @@ function requestRegionShot(region) {
 if (shotBtn) {
   shotBtn.addEventListener('click', () => {
     if (mode !== 'draw' || document.body.classList.contains('shooting')) return; // 防连点
-    if (surfaceKind === 'board' && boardShell) {
+    if (isPinSurface() && boardShell) {
       commitEditingNotes();
       void boardShell.exportBoard('copy-and-save');
       return;
@@ -1161,7 +1169,9 @@ function ensureBoardShell() {
 function updateChipTitle(annotateKey) {
   const chip = document.getElementById('chip');
   if (!chip) return;
-  if (surfaceKind === 'board') {
+  if (surfaceKind === 'image') {
+    chip.title = '进入涂鸦模式（或双击贴图）';
+  } else if (surfaceKind === 'board') {
     chip.title = '进入涂鸦模式（或双击白板）';
   } else {
     chip.title = annotateKey ? `标注这个窗口 (${annotateKey})` : '标注这个窗口';
@@ -1170,16 +1180,29 @@ function updateChipTitle(annotateKey) {
 
 ipcRenderer.on('init', (e, data) => {
   data = data || {};
-  surfaceKind = data.surfaceKind === 'board' ? 'board' : 'window';
+  surfaceKind = (data.surfaceKind === 'board' || data.surfaceKind === 'image') ? data.surfaceKind : 'window';
   document.body.dataset.surface = surfaceKind;
   items = data.items || [];
   nextId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0) + 1;
   document.getElementById('app-name').textContent = data.appName || '';
   liveRegions = []; easedOff.clear();
-  if (surfaceKind === 'board') {
-    if (shotBtn) shotBtn.title = '导出高清白板图片（复制剪贴板并保存 PNG）· 右键=框选局部截图';
+
+  const bgImgEl = document.getElementById('board-bg-img');
+  if (bgImgEl) {
+    if (surfaceKind === 'image' && data.bgImage) bgImgEl.src = data.bgImage;
+    else bgImgEl.removeAttribute('src');
+  }
+
+  if (isPinSurface()) {
+    if (shotBtn) {
+      shotBtn.title = surfaceKind === 'image'
+        ? '导出高清贴图（底图+涂鸦，复制剪贴板并保存 PNG）· 右键=框选局部截图'
+        : '导出高清白板图片（复制剪贴板并保存 PNG）· 右键=框选局部截图';
+    }
     const clearBtn = document.getElementById('clear');
-    if (clearBtn) clearBtn.title = '清空白板涂鸦';
+    if (clearBtn) {
+      clearBtn.title = surfaceKind === 'image' ? '清空贴图上的涂鸦（保留原图）' : '清空白板涂鸦';
+    }
     const shell = ensureBoardShell();
     if (shell) shell.init(data);
   } else {
@@ -1215,7 +1238,7 @@ ipcRenderer.on('mode', (e, m) => {
 // 多区跟随:主进程每帧发来当前所有可滚动区(浮层本地 DIP + 各自内容位移),查看模式下每条标注
 // 按它落笔所在那块区缓动平移。绝对量、自我校正、不漂移;读不到时主进程发空数组,标注钉在窗口上。
 ipcRenderer.on('regions', (e, list) => {
-  if (mode !== 'view' || surfaceKind === 'board') return;
+  if (mode !== 'view' || isPinSurface()) return;
   liveRegions = list || [];
   for (const k of [...easedOff.keys()]) if (!liveRegions.some((r) => r.key === k)) easedOff.delete(k); // 清消失区的残留
   if (!regionRAF) regionRAF = requestAnimationFrame(easeRegions);
@@ -1225,7 +1248,7 @@ ipcRenderer.on('regions', (e, list) => {
 // 刚切回窗口那一下,读取器还没锁定会误报一次"读不到",所以 window 状态延后 1.2s 再显示,躲开这个抖动。
 let bindHideTimer = null, bindPendingTimer = null;
 function showBind(state) {
-  if (surfaceKind === 'board') return;
+  if (isPinSurface()) return;
   bindBadge.textContent = state === 'scroll' ? '跟随滚动中' : '钉在窗口 · 读不到滚动';
   bindBadge.classList.remove('scroll', 'window');
   bindBadge.classList.add(state, 'show');
@@ -1233,7 +1256,7 @@ function showBind(state) {
   bindHideTimer = setTimeout(() => bindBadge.classList.remove('show'), 2600);
 }
 ipcRenderer.on('bind-state', (e, state) => {
-  if (mode !== 'view' || surfaceKind === 'board') return;
+  if (mode !== 'view' || isPinSurface()) return;
   clearTimeout(bindPendingTimer);
   if (state === 'scroll') showBind('scroll');
   else bindPendingTimer = setTimeout(() => { if (mode === 'view') showBind('window'); }, 1200);

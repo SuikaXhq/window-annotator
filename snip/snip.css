@@ -1,0 +1,103 @@
+* { margin: 0; padding: 0; box-sizing: border-box; user-select: none; }
+html, body {
+  width: 100%; height: 100%;
+  overflow: hidden;
+  background: #000;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  cursor: crosshair;
+}
+
+#view-canvas {
+  position: fixed; inset: 0;
+  width: 100%; height: 100%;
+  display: block;
+}
+
+[hidden] { display: none !important; }
+
+/* 左上角选区物理像素尺寸胶囊 */
+#size-badge {
+  position: fixed; z-index: 12; pointer-events: none;
+  padding: 3px 8px; border-radius: 5px;
+  font-size: 11.5px; font-weight: 600; line-height: 1.3;
+  letter-spacing: 0.2px; white-space: nowrap;
+  color: rgba(255, 255, 255, 0.96);
+  background: rgba(18, 20, 24, 0.86);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 4px 12px rgba(0, 0, 0, 0.35);
+}
+
+/* 11x11 像素放大镜与取色面板 */
+#magnifier {
+  position: fixed; z-index: 14; pointer-events: none;
+  width: 136px; border-radius: 8px; overflow: hidden;
+  background: rgba(20, 22, 26, 0.94);
+  border: 1px solid rgba(255, 255, 255, 0.22);
+  box-shadow: 0 8px 24px rgba(0, 0, 0, 0.5);
+}
+#mag-canvas {
+  display: block; width: 132px; height: 132px; margin: 1px auto 0;
+  image-rendering: pixelated;
+  background: #111;
+}
+.mag-info {
+  padding: 5px 7px 6px;
+  color: rgba(255, 255, 255, 0.92);
+  font-size: 11px; line-height: 1.35;
+}
+.mag-row {
+  display: flex; align-items: center; gap: 5px;
+  font-family: 'Consolas', 'Segoe UI', monospace;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
+}
+.mag-color-row { margin-top: 2px; }
+.mag-swatch {
+  width: 10px; height: 10px; border-radius: 2px; flex-shrink: 0;
+  border: 1px solid rgba(255, 255, 255, 0.55);
+}
+.mag-hint {
+  margin-top: 3px; font-size: 10px;
+  color: rgba(255, 255, 255, 0.55);
+}
+.mag-hint.copied {
+  color: #6bd39a; font-weight: 600;
+}
+
+/* 选区下方/上方悬浮操作栏 */
+#action-bar {
+  position: fixed; z-index: 18;
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 4px 6px; border-radius: 9px;
+  background: rgba(28, 30, 35, 0.92);
+  border: 1px solid rgba(255, 255, 255, 0.14);
+  box-shadow: 0 8px 26px rgba(0, 0, 0, 0.45);
+  backdrop-filter: blur(12px);
+}
+.act-btn {
+  display: inline-flex; align-items: center; gap: 4px;
+  height: 28px; padding: 0 9px; border: none; border-radius: 6px;
+  background: transparent; color: rgba(255, 255, 255, 0.9);
+  font-size: 12px; font-family: inherit; cursor: pointer; white-space: nowrap;
+  transition: background 0.12s ease, transform 0.08s ease;
+}
+.act-btn:hover { background: rgba(255, 255, 255, 0.14); }
+.act-btn:active { transform: scale(0.95); }
+.act-btn.act-pin {
+  background: rgba(30, 136, 255, 0.25);
+  color: #bfe0ff;
+}
+.act-btn.act-pin:hover {
+  background: rgba(30, 136, 255, 0.42);
+  color: #fff;
+}
+.act-btn.act-cancel { padding: 0 6px; color: rgba(255, 255, 255, 0.72); }
+.act-btn.act-cancel:hover { background: rgba(229, 72, 77, 0.85); color: #fff; }
+.act-btn .ic {
+  width: 14px; height: 14px; display: block; pointer-events: none;
+  fill: none; stroke: currentColor; stroke-width: 1.9;
+  stroke-linecap: round; stroke-linejoin: round;
+}
+.act-sep {
+  width: 1px; height: 16px; margin: 0 2px;
+  background: rgba(255, 255, 255, 0.14);
+}

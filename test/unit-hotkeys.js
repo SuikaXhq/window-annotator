@@ -31,6 +31,8 @@ function makeEnv({ initialHotkeys = {}, blocked = [] } = {}) {
   const actions = {
     annotate: () => triggered.push('annotate'),
     newBoard: () => triggered.push('newBoard'),
+    regionShot: () => triggered.push('regionShot'),
+    pastePin: () => triggered.push('pastePin'),
     visibility: () => triggered.push('visibility'),
     quit: () => triggered.push('quit'),
   };
@@ -57,16 +59,16 @@ check('格式校验：拒绝无修饰键字母/数字以及裸 F1-F4', () => {
 });
 
 // 2) 冷启动注册：活跃动作注册成功，预留槽位不占 OS 全局热键
-check('冷启动仅注册 4 个活跃快捷键，预留槽位不向 OS 注册', () => {
+check('冷启动仅注册 6 个活跃快捷键（含区域截图与剪贴板贴图），预留槽位 history 不向 OS 注册', () => {
   const { hk, registered } = makeEnv();
   hk.registerAll();
-  assert.strictEqual(registered.size, 4);
+  assert.strictEqual(registered.size, 6);
   assert.strictEqual(hk.getActiveKey('annotate'), 'Control+Alt+A');
   assert.strictEqual(hk.getActiveKey('newBoard'), 'Control+Alt+N');
+  assert.strictEqual(hk.getActiveKey('regionShot'), 'Control+Alt+S');
+  assert.strictEqual(hk.getActiveKey('pastePin'), 'Control+Alt+V');
   assert.strictEqual(hk.getActiveKey('visibility'), 'Control+Alt+H');
   assert.strictEqual(hk.getActiveKey('quit'), 'Control+Alt+Q');
-  assert.strictEqual(registered.has('Control+Alt+S'), false);
-  assert.strictEqual(registered.has('Control+Alt+V'), false);
   assert.strictEqual(registered.has('Control+Alt+L'), false);
 });
 
@@ -87,11 +89,11 @@ check('冷启动默认回退链避让用户自定义活跃快捷键', () => {
 check('pause 临时卸载所有热键，resume 恢复全部活跃热键', () => {
   const { hk, registered } = makeEnv();
   hk.registerAll();
-  assert.strictEqual(registered.size, 4);
+  assert.strictEqual(registered.size, 6);
   hk.pause();
   assert.strictEqual(registered.size, 0);
   hk.resume();
-  assert.strictEqual(registered.size, 4);
+  assert.strictEqual(registered.size, 6);
 });
 
 // 5) 自身重录、禁用空串、活跃冲突、预留自动让位
@@ -101,7 +103,7 @@ check('重录自身相同热键视为成功且恢复全局监听', () => {
   hk.pause();
   const res = hk.setHotkey('newBoard', 'Control+Alt+N');
   assert.strictEqual(res.ok, true);
-  assert.strictEqual(registered.size, 4);
+  assert.strictEqual(registered.size, 6);
 });
 
 check('空字符串禁用多个动作不触发内部冲突', () => {
@@ -111,7 +113,7 @@ check('空字符串禁用多个动作不触发内部冲突', () => {
   assert.strictEqual(hk.setHotkey('visibility', '').ok, true);
   assert.strictEqual(hk.getActiveKey('newBoard'), null);
   assert.strictEqual(hk.getActiveKey('visibility'), null);
-  assert.strictEqual(registered.size, 2);
+  assert.strictEqual(registered.size, 4);
 });
 
 check('活跃动作与另一活跃动作冲突时拒绝修改且保持原绑定', () => {
@@ -123,18 +125,18 @@ check('活跃动作与另一活跃动作冲突时拒绝修改且保持原绑定'
   assert.ok(/标注当前窗口/.test(res.error));
   assert.strictEqual(hk.getActiveKey('newBoard'), 'Control+Alt+N');
   assert.strictEqual(store.hotkeys.newBoard, undefined);
-  assert.strictEqual(registered.size, 4); // 处理完已 resume
+  assert.strictEqual(registered.size, 6); // 处理完已 resume
 });
 
-check('活跃动作撞上预留槽位时自动清空该预留槽位并返回 notice', () => {
+check('活跃动作撞上预留槽位 history 时自动清空该预留槽位并返回 notice', () => {
   const { hk, store } = makeEnv();
   hk.registerAll();
   hk.pause();
-  const res = hk.setHotkey('newBoard', 'Control+Alt+S');
+  const res = hk.setHotkey('newBoard', 'Control+Alt+L');
   assert.strictEqual(res.ok, true);
-  assert.ok(res.notice && /区域截图/.test(res.notice));
-  assert.strictEqual(hk.getActiveKey('newBoard'), 'Control+Alt+S');
-  assert.strictEqual(store.hotkeys.regionShot, '');
+  assert.ok(res.notice && /历史画布库/.test(res.notice));
+  assert.strictEqual(hk.getActiveKey('newBoard'), 'Control+Alt+L');
+  assert.strictEqual(store.hotkeys.history, '');
 });
 
 // 6) OS 外部占用：确定性回滚原绑定、不写入磁盘，并恢复全部热键
@@ -149,7 +151,7 @@ check('外部占用导致注册失败时确定性回滚旧热键且不写盘', (
   assert.strictEqual(hk.getActiveKey('newBoard'), 'Control+Alt+N');
   assert.strictEqual(store.hotkeys.newBoard, undefined);
   assert.strictEqual(registered.has('Control+Alt+N'), true);
-  assert.strictEqual(registered.size, 4);
+  assert.strictEqual(registered.size, 6);
 });
 
 // 7) 一键恢复默认
