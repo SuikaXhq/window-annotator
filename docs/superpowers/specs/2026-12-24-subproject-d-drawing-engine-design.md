@@ -57,13 +57,18 @@
 | `src/canvas-store.js` / `src/store.js`（改造） | 主进程存储模块（工厂注入） | `canvas-store.js` 新增 `saveItemAsset`、`loadItemAssets`、`extractItemAssetFiles`、`pruneOrphanItemAssets` 并强化 `filterPersistable` 剥离瞬态 `dataURL`；`store.js` 增补导出 `loadAll` 供孤立资产 GC 汇总窗口标注引用 | 零 Electron 依赖 |
 | `src/pin-manager.js` / `main.js`（改造） | 主进程协调与 IPC | `createPinManager` 通过注入 `getDrawStyle` 读取风格偏好；主进程持久化与广播 `drawStyle`；提供 `canvas-paste-request` / `canvas-paste-result` 剪贴板粘贴落盘；在 `init` 中自动水合 `itemAssets` 与 `drawStyle`；启动完成恢复后异步触发安全资产回收 | 所有新增 IPC 均使用 `ipcMain.on`，严守 `unit-shot-notifications.cjs` `vm` 沙箱红线 |
 
-### 2.2 双端模块导出约定与全局测试契约保护
+### 2.2 双端模块 IIFE 导出约定与全局测试契约保护
 
-1. **双端脚本加载**：`src/draw-geom.js` 与 `src/draw-history.js` 由 `overlay/overlay.html` 通过 `<script src="../src/draw-geom.js"></script>` 与 `<script src="../src/draw-history.js"></script>` 加载（置于 `selection-layer.js` 与 `overlay.js` 之前）。因 Electron 渲染进程开启 `nodeIntegration: true` 且存在全局 `module`，双端模块末尾**必须**同时执行双挂载（绝不用 `if ... else`）：
+1. **强制 IIFE + 双端导出**：`src/draw-geom.js` 与 `src/draw-history.js` 由 `overlay/overlay.html` 通过 `<script src="../src/draw-geom.js"></script>` 与 `<script src="../src/draw-history.js"></script>` 加载（置于 `selection-layer.js` 与 `overlay.js` 之前）。两个文件**必须整体封装在独立 IIFE 中**，绝不在全局词法作用域声明任何 `const`/`let`/`function`（防止与 `overlay.js` 既有的 `COLORS`、`mulberry32`、`sketchSegment` 或两文件间辅助名冲突抛出 `SyntaxError`）；且因 Electron 渲染进程开启 `nodeIntegration: true` 存在全局 `module`，IIFE 末尾**必须**同时执行双挂载（绝不用 `if ... else`）：
 
 ```js
-if (typeof window !== 'undefined') window.WADrawGeom = api;
-if (typeof module !== 'undefined' && module.exports) module.exports = api;
+(function () {
+  'use strict';
+  // 内部辅助函数与纯逻辑实现……
+  const api = { /* ... */ };
+  if (typeof window !== 'undefined') window.WADrawGeom = api;
+  if (typeof module !== 'undefined' && module.exports) module.exports = api;
+})();
 ```
 
 2. **既有渲染测试契约保护**：`overlay.js` 必须保留既有全局符号的名称与外部可调用语义，确保 `test/browser-itemzoom.cjs` 与 `test/e2e-board.js` 零回归：
@@ -111,7 +116,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
 - **结构**：`{ id, type: 'arrow', style, color, strokeWidth, from: [x1, y1], to: [x2, y2], seed, roff0?, scale? }`
 - **渲染**：
   - `clean`：使用 `<g class="arrow-clean" data-id="...">` 包含两枚子元素：
-    - 箭杆 `<path class="arrow-shaft" stroke-linecap="butt" />`：从 `from` 绘制至 `to` 沿反方向回退 `Math.min(len * 0.9, Math.max(headLen * 0.72, strokeWidth * 0.55))` 处（用 `butt` 端帽配合动态回退，确保即使 `strokeWidth = 8` 且短箭身也绝不戳穿箭尖）；
+    - 箭杆 `<path class="arrow-shaft" />`：从 `from` 绘制至 `to` 沿反方向回退 `Math.min(len * 0.9, Math.max(headLen * 0.72, strokeWidth * 0.55))` 处；在 `overlay.css`（`#canvas .arrow-shaft`）与 `export-canvas.js` 导出 `<style>`（`.arrow-shaft`）中**均以 CSS 规则**显式声明 `stroke-linecap: butt;`（CSS 优先级高于 SVG presentation attribute，确保真正覆盖 `#canvas path { stroke-linecap: round; }`，即使 `strokeWidth = 8` 且短箭身也绝不戳穿箭尖）；
     - 实心三角箭尖 `<polygon class="arrow-head" fill="col" stroke="none" />`：顶点位于 `to`，底边中点回退 `headLen`，左右翼宽 `±headWidth / 2`（`headLen = clamp(10 + strokeWidth * 2.4, 12, 28)` 且不超过 `0.45 * len`；`headWidth = headLen * 0.68`），视觉锐利饱满对标 Snipaste。
   - `sketch`（及无 `style` 旧存档）：沿用原有手绘双遍抖动 `<path>`，线宽按 `strokeWidth || 2.4`。
 - **预览与动态 DOM 更新**：因 `clean arrow` 为 `<g>` 而 `sketch arrow` 为 `<path>`，禁止在 `mousemove` 预览或属性编辑时直接假设 `el.setAttribute('d', ...)`；统一提供 `updateItemDom(item)` 与 `updateDrawingArrow(el, item)`——标签结构相同时原地更新子属性，标签结构变化（如 `clean ↔ sketch` 风格互转、Undo/Redo 切换）时执行 `oldEl.replaceWith(newEl)` 保持 Z 序，并同步刷新 `elCache`、`bboxCache` 与 `applyItemTransform(item)`。
@@ -120,7 +125,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
 #### (3) `rect`（矩形/方框 — 增强）
 - **结构**：`{ id, type: 'rect', style, color, strokeWidth, from: [x1, y1], to: [x2, y2], seed, roff0?, scale? }`
 - **渲染**：
-  - `clean`：标准直角矩形闭合路径 `M ax ay H bx V by H ax Z`，显式设内联属性 `stroke-linejoin="miter"`（覆盖 `#canvas path` 默认 `round`，棱角分明）。
+  - `clean`：标准直角矩形闭合路径 `<path class="rect-clean" d="M ax ay H bx V by H ax Z" />`，在 `overlay.css`（`#canvas .rect-clean`）与 `export-canvas.js` 导出 `<style>`（`.rect-clean`）中**均以 CSS 规则**声明 `stroke-linejoin: miter;`（避免被 `#canvas path { stroke-linejoin: round; }` 样式表规则覆盖），保证屏幕与导出图均为利落直角。
   - `sketch`（及无 `style` 旧存档）：沿用原有四边手绘抖动路径，线宽按 `strokeWidth || 2.6`。
 - **绘制约束**：按住 `Shift` 以 `from` 为锚点强制锁定为正方形（取 `max(|dx|, |dy|)` 并保留拖动象限符号）；宽且高均 `< 8px` 视为误触丢弃。
 
@@ -141,7 +146,7 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
   - 居中数字 `<text class="step-label" x=x y=y text-anchor="middle" dominant-baseline="central" font-family="'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif" font-weight="700" font-size=fontSize fill=textColor stroke="none">`：
     - 字号按位数自适应：1 位数 `radius * 1.05`、2 位数 `radius * 0.88`、3 位数 `radius * 0.72`；
     - 高对比度自动配色：按 sRGB 相对亮度计算底色 `col`，亮度 `> 0.72`（如 `white` 或浅色吸管色）时 `textColor = '#18181b'`、`ringStroke = 'rgba(24,24,27,0.45)'`；其余颜色 `textColor = '#ffffff'`、`ringStroke = '#ffffff'`。
-- **交互**：单击画布即落一枚气泡；按住拖动可在松手前微调圆心位置；选中态双击气泡或点击二级条 `− / +` 按钮可随时调整该气泡数字（范围 `1 ~ 999`）。
+- **交互**：单击画布即落一枚气泡；按住拖动可在松手前微调圆心位置；选中态使用二级条 `#sel-actions` 的 `−` / `<input id="step-num-input">` / `+` 控件调整该气泡数字（范围 `1 ~ 999`）；在 `select` 模式下双击画布上的气泡会直接聚焦并全选 `#step-num-input`（严禁使用 Electron 不支持的 `window.prompt()`），按 `Enter` 或失焦提交变更（非数字回退原值，变更压入 `update` 事务），按 `Esc` 放弃本次数字编辑并失焦。
 
 #### (6) `note`（文字便签 — 增强）
 - **结构**：`{ id, type: 'note', style?, color, x, y, text, rot, size, maxWidth?, roff0?, scale? }`
@@ -201,12 +206,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
      - `#selection-svg` 保持 `pointer-events: none`（即使没有选框也不阻挡下层）；
      - `.note` 与 `.loupe` 保持既有 `pointer-events: auto` 与直接拖移/双击改字/滚轮调字号行为（100% 兼容 `browser-itemzoom.cjs`）。
    - **`select` 工具（`body.draw.tool-select`）**：
-     - `#selection-svg` 启用 `pointer-events: auto` 并置于 `#notes` 之上，由 `WASelectionLayer` 统一接管左键点选、拖移、控制柄拖拽、双击（双击便签进编辑态、双击序号气泡调编号）与悬停动态光标（`move` / `nwse-resize` / `nesw-resize` / `ns-resize` / `ew-resize` / `default`）；
+     - `#selection-svg` 启用 `pointer-events: auto` 并置于 `#notes` 之上，由 `WASelectionLayer` 统一接管左键点选、拖移、控制柄拖拽、双击（双击便签进编辑态、双击序号气泡聚焦 `#step-num-input`）与悬停动态光标（`move` / `nwse-resize` / `nesw-resize` / `ns-resize` / `ew-resize` / `default`）；
      - `body.draw.tool-select .note:not(.editing), body.draw.tool-select .loupe` 设为 `pointer-events: none`，并隐藏旧红框 `.note.sel` 样式（统一由蓝色 `#selection-svg` 选框呈现，彻底消灭红蓝双选框打架）；
-     - 当进入便签内联文字编辑态（`body.editing-note`）时，将 `#selection-svg` 临时设为 `pointer-events: none` 且 `.note.editing` 保持 `pointer-events: auto`，确保用户自由点选光标、选区与打字粘贴。
-   - **Space 抓手拖动白板兼容**：当 `boardShell.isSpaceDragging()` 为真时，`WASelectionLayer` 与 `svg` 均立即放行不拦截，让捕获阶段的 `surfaceEl` 顺利拖移白板/贴图。
+     - 当进入便签内联文字编辑态（`body.editing-note`）或激活框选区域截图（`body.region-shot-armed`，右键 📷 触发，松手/取消移除）时，通过 CSS 将 `#selection-svg` 设为 `pointer-events: none`，保证便签光标选字以及右键 📷 框选截图畅通无阻；
+     - **`svg`（`#canvas`）`mousedown` 工具显式分发防误建**：在 `svg` 的 `mousedown` 监听中，先处理 `regionShotArm`，随后若 `tool === 'select'` 直接 `return`，并仅在 `tool === 'pen'` 时进入自由笔迹创建分支（严禁无条件 `else` 兜底），彻底杜绝 `body.editing-note` 时点击画布空白处失焦穿透创建非法 `type: 'select'` 对象。
+   - **Space 抓手拖动白板兼容**：当 `boardShell.isSpaceDragging()` 为真时，`WASelectionLayer` 与 `svg` 均立即放行不拦截，让捕获阶段的 `surfaceEl` 顺利拖移白板/贴图；`overlay.css` 的 `.board-dragging` 与 `.board-space-drag` 光标规则同步包含 `#selection-svg` 以保持 `grab`/`grabbing` 视觉一致。
 3. **统一右键快捷删除**：
-   - 画布 `contextmenu` 监听统一挂在绘制交互层（非编辑便签态下），直接调用 `WADrawGeom.hitTestItems` 按当前鼠标逻辑坐标判定顶层命中对象（含 `pointer-events: none` 的 `stamp` 以及 `step`/`clean arrow`/`note` 等全部对象）；命中即删除并压入 `del` 事务，不再依赖 `e.target.closest('[data-id]')`。
+   - 将画布 `contextmenu` 监听统一挂在 `#stamps`/`#canvas`/`#notes`/`#selection-svg` 的共同父容器 `#board-stage` 上，同时移除原 `bindNote`、`bindLoupe`、`svg` 上分散的 `contextmenu` 监听；
+   - 在 `mode === 'draw'` 且当前未在文本输入编辑态（非 `.note.editing` 且非 `INPUT`/`TEXTAREA`）下触发时，直接调用 `WADrawGeom.hitTestItems` 按鼠标逻辑坐标判定顶层命中对象（覆盖 `pointer-events: none` 的 `stamp`、`select` 模式下的 `#selection-svg` 以及 `step`/`clean arrow`/`note`/`loupe` 全部类型）；命中即删除并压入 `del` 事务。
 4. **`mode` 切换保留工具类**：
    - 改造 `overlay.js` 的 `ipcRenderer.on('mode', ...)`：不再粗暴覆写抹掉 `tool-*` 类，而是通过 `syncBodyClasses()` 统一维护 `view|draw`、`has-items`、`tool-select`、`tool-note`、`tool-eraser`、`editing-note`；切回 `view` 时显式清空 `selectionLayer.clear()` 并关闭二级条选中区。
 
@@ -289,14 +296,14 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
    - 新增 **2 个高频入口**：
      - `select`（选择工具，位于 `#wheel-mode` 之后、`pen` 之前，线性指针 SVG 图标，`title="选择与编辑 (V)"`）；
      - `redo`（重做按钮，位于 `#undo` 右侧，线性向右弯箭头 SVG 图标，`title="重做 (Ctrl+Y / Ctrl+Shift+Z)"`）。
-   - **分档阈值优化**：`applyToolbarTier()` 使用 **`720 / 580 / 340`** 断点（`width >= 720 ? 'wide' : width >= 580 ? 'medium' : width >= 340 ? 'narrow' : 'tiny'`），严格对齐测试点 `900=wide`、`600=medium`、`420=narrow`、`320=tiny`，同时让 `520~579px` 真实窄窗提前落入 `narrow` 彻底杜绝横向溢出：
+   - **分档阈值与像素核算**：`applyToolbarTier()` 使用 **`720 / 595 / 355`** 断点（`width >= 720 ? 'wide' : width >= 595 ? 'medium' : width >= 355 ? 'narrow' : 'tiny'`），并在 `init` 更新完 `surfaceKind` 后主动补调一次 `applyToolbarTier()`（确保 `< 355px` 独立贴图首载即正确收拢 `#wheel-mode`），严格满足测试点 `900=wide`、`600=medium`、`420=narrow`、`320=tiny` 且全宽零溢出：
 
-| 档位 | 视口宽度 | 主条可见项 | 按钮/色块规格 | 预估主条总宽 | `e2e-responsive-toolbar.js` 校验 |
+| 档位 | 视口宽度 | 主条可见项 | 按钮/色块规格 | 实算最大主条宽（`window` / 含 `×` 白板） | `e2e-responsive-toolbar.js` 校验 |
 | --- | --- | --- | --- | :---: | --- |
-| `wide` | `≥ 720px` | 全部主条项（含 `appName`、`select`、原 8 工具、`colors`、`eyedropper`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `30px`，色块 `16px` | ~`655px` | 900px `fits = true`，`appNameVisible = true`，`!moreVisible` |
-| `medium` | `580 ~ 719px` | 隐藏 `appName`，保留 `select` + 原 8 工具 + `colors` + `eyedropper` + `shot` + `undo` + `redo` + `clear` + `done` | 按钮 `25px`，色块 `13px`，gap `1px` | ~`558px`（白板含 `×` 约 `582px`，600px 下仍有余量） | 600px `fits = true`，`!appNameVisible` |
-| `narrow` | `340 ~ 579px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect,hl,note,eraser`) + `undo` + `more-toggle` + `done`（`redo`、`ruler`、`loupe`、`colors`、`eyedropper`、`shot`、`clear` 收进 `#more-panel`） | 按钮 `26px` | ~`318px` | 420px `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
-| `tiny` | `< 340px` | 同 `narrow`（独立白板/贴图在 `tiny` 档顺手将 `wheel-mode` 收入 `#more-panel` 给 `#board-close` 腾出 25px 宽裕空间） | 按钮 `24px`，`done` 紧凑内边距 `0 6px` | ~`292px` | 320px `fits = true`，`coreVisible & undo & done` 全绿 |
+| `wide` | `≥ 720px` | 全部主条项（含 `appName`、`select`、原 8 工具、`colors`、`eyedropper`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `30px`，色块 `16px` | `~660px` / `~692px` | 900px `fits = true`，`appNameVisible = true`，`!moreVisible` |
+| `medium` | `595 ~ 719px` | 隐藏 `appName`，保留 `select` + 原 8 工具 + `colors` + `eyedropper` + `shot` + `undo` + `redo` + `clear` + `done` | 按钮 `24px`，色块 `13px`，`#colors` gap `2px`，`#done` padding `0 7px`、`font-size: 12.5px` | `~547px` / `~572px`（含吸管自定义色块 `~587px < 595px`） | 600px `fits = true`，`!appNameVisible` |
+| `narrow` | `355 ~ 594px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect,hl,note,eraser`) + `undo` + `more-toggle` + `done`（`redo`、`ruler`、`loupe`、`colors`、`eyedropper`、`shot`、`clear` 收进 `#more-panel`） | 按钮 `25px` | `~309px` / `~335px`（`< 355px`） | 420px `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
+| `tiny` | `< 355px` | 同 `narrow`（独立白板/贴图在 `tiny` 档顺手将 `wheel-mode` 收入 `#more-panel` 给 `#board-close` 腾出空间） | 按钮 `24px`，`done` padding `0 6px`、`font-size: 12px` | `~292px` / `~292px`（`< 320px`） | 320px `fits = true`，`coreVisible & undo & done` 全绿 |
 
 2. **二级属性条 `#sub-toolbar`（位于主条下方 `top: 58px` 居中，独立胶囊，不计入 `#toolbar` 宽度）**：
    - 采用与 `#toolbar` 一致的暗色液态玻璃质感（高 `32px`，圆角胶囊，`z-index: 17`；`#more-panel` 位于 `top: 58px; z-index: 20` 打开时平滑盖在 `#sub-toolbar` 之上不互挡；`#ink-badge` 移至 `top: 96px` 避让）。
@@ -309,14 +316,19 @@ if (typeof module !== 'undefined' && module.exports) module.exports = api;
      4. 分隔线；
      5. **风格切换分段胶囊**：`规整` / `手绘`（`data-style="clean|sketch"`）；
      6. **选中上下文动态区（`#sel-actions`，仅当 `selectedId !== null` 时显示）**：
-        - 若选中对象为 `step`：显示编号步进控件 `−` / 当前数字 / `+`；
+        - 若选中对象为 `step`：显示编号步进与输入控件 `−` / `<input id="step-num-input" type="text" inputmode="numeric" maxlength="3" />` / `+`；
         - 选中任意对象：显示 `删除 (Del)` 图标按钮。
    - **`placeInk()` 越界修复**：`placeInk()` 显式检查 `const inToolbar = !!(btn && btn.closest('#toolbar'));`，当激活工具在 `#sub-toolbar` 或 `#more-panel` 时隐藏主条 `#tool-ink`（`opacity = '0'`），由二级条按钮自身 `.active` 高亮呈现；同时 `#more-toggle.active` 仅针对 `btn.closest('#more-panel')` 生效。
    - **窄窗适应**：`max-width: calc(100vw - 12px); flex-wrap: wrap;` —— 在 `320px` 极窄贴图上优雅折行居中不溢出。
 
-### 6.2 快捷键映射与防误触规则
+### 6.2 快捷键映射与统一文本输入态防误触规则
 
-仅在 `mode === 'draw'` 且当前焦点不在 `isContentEditable` 便签内时生效：
+定义统一输入态守卫 `isTextInputActive()`（`overlay.js` 与 `board-shell.js` 的 `Space` 抓手监听均同步使用）：
+```js
+const el = document.activeElement;
+const editingText = !!(el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'));
+```
+以下快捷键仅在 `mode === 'draw'` 且 `!editingText` 时生效（在便签编辑或 `#step-num-input` 输入数字时，放行系统原生输入、删除、粘贴与文本撤销，不误切工具或误删对象）：
 
 | 快捷键 | 行为 | 兼容与防误触要求 |
 | --- | --- | --- |
@@ -364,7 +376,7 @@ const history = createHistory({ maxSteps: 100 });
 - **其余操作**：
   - 新画任意对象 / 粘贴贴片 / 粘贴文本便签 → `add`；
   - 右键删除 / 橡皮擦除 / `Delete` 删除 / 二级条删除 → `del`（保留原 `index`）；
-  - 选择拖移 / 控制点改几何（含 `scale` 烘焙）/ 改色 / 改粗细 / 切风格 / 改序号 / 便签滚轮改字号 / 单条滚轮缩放 → `update`；
+  - 选择拖移 / 非 `select` 模式下直接拖移 `.note` 或 `.loupe` / 控制点改几何（含 `scale` 烘焙）/ 改色 / 改粗细 / 切风格 / 改序号 / 便签滚轮改字号 / 单条滚轮缩放 → `update`；
   - 点击「清空」按钮 → `clear`（`Ctrl+Z` 完整救回全部对象，`Ctrl+Y` 重做清空）。
 
 ---
@@ -381,7 +393,7 @@ const history = createHistory({ maxSteps: 100 });
 
 ### 8.2 `src/canvas-store.js` & `src/store.js` 新增 API 与回收安全边界
 
-1. **`src/store.js`**：在原有 `{ load, save }` 基础上增补导出 `loadAll`（返回全部窗口标注字典拷贝），供启动资产 GC 汇总窗口标注引用的 `stamp.assetFile`（`main.js` 调用时须带 `typeof store.loadAll === 'function'` 守卫，兼容 `unit-shot-notifications.cjs` 的 `{}` stub）。
+1. **`src/store.js`**：在原有 `{ load, save }` 基础上增补导出 `loadAll`（返回内部缓存的浅拷贝 `{ ...loadAllInternal() }` 防止调用方意外篡改），供启动资产 GC 汇总窗口标注引用的 `stamp.assetFile`（`main.js` 调用时须带 `typeof store.loadAll === 'function'` 守卫，兼容 `unit-shot-notifications.cjs` 的 `{}` stub）。
 2. **`canvasStore.saveItemAsset(pngBuffer)`**：
    - 生成唯一文件名 `item_${Date.now()}_${randomBytes(3).toString('hex')}.png`，原子写入 `assets/<name>`，返回相对路径 `'assets/item_....png'`。
 3. **`canvasStore.loadItemAssets(items)`**：
@@ -421,7 +433,7 @@ const history = createHistory({ maxSteps: 100 });
        - 否则读 `clipboard.readText()`：
          - 若 `text.trim()` 非空：按最大 `2000` 字截断（对齐 `board-geom.js` 纯文本便签限制），回传 `canvas-paste-result` `{ requestId, kind: 'text', text: truncated }`
          - 否则回传 `canvas-paste-result` `{ requestId, kind: 'empty' }`
-   - 渲染层收到 `canvas-paste-result`：
+   - 渲染层收到 `canvas-paste-result`（须先做异步竞态守卫：校验 `requestId` 匹配当前待处理请求、仍处于 `mode === 'draw'` 且 `initSeq` 未变更，过时响应一律丢弃避免跨标签页或退出后错贴）：
      - **`kind === 'image'`**：
        - 将 `stampAssetMap.set(assetFile, dataURL)` 写入内存表；
        - 计算初始逻辑尺寸：若 `logicalW` 或 `logicalH` 超过当前逻辑画布的 `60%`，按原比例等比缩小至不超过 `60%`（且当原图本身大于 `24px` 时保证短边不低于 `24px`，极端长图保留原比例不拉扁）；
@@ -444,7 +456,7 @@ const history = createHistory({ maxSteps: 100 });
      - **缺失容错**：若某 `stamp` 在 `stampAssets` 中缺失或解码失败，绘制轻量虚线灰色占位框后继续渲染其余图层，**绝不抛出异常导致整图退化为低清 `capturePage`**；
    - 第 3 层：`hlLayer` 荧光笔 SVG（`globalCompositeOperation = 'multiply'`，确保划在贴片上的荧光笔与屏幕一致透出下方文字）；
    - 第 4 层：`inkLayer` SVG（含 `pen`/`line`/`arrow`/`rect`/`ellipse`/`ruler`/`step`）：
-     - SVG 内联 `<style>` 补充 `.arrow-head { stroke: none; }`、`.arrow-shaft { stroke-linecap: butt; }`、`.step-label { stroke: none; font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }` 与 `text { font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }`，结合 DOM 内联属性保证独立 SVG 100% 自包含；
+     - SVG 内联 `<style>` 补充 `.arrow-head { stroke: none; }`、`.arrow-shaft { stroke-linecap: butt; }`、`.rect-clean { stroke-linejoin: miter; }`、`.step-label { stroke: none; font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }` 与 `text { font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; }`，结合 DOM 内联属性保证独立 SVG 100% 自包含；
    - 第 5 层：`loupe` 放大镜与 `note` 文字便签。
 2. **自定义与双风格便签字体对齐**：
    - 导出前执行 `if (document.fonts && document.fonts.ready) await document.fonts.ready;` 确保字体度量准确；
@@ -485,7 +497,7 @@ const history = createHistory({ maxSteps: 100 });
 
 ### 10.2 新增 Electron E2E 测试
 
-4. **`test/e2e-drawing-engine.js`**（`WA_TEST=1` + 独立 `WA_CANVAS_DIR`，零数据污染）：
+4. **`test/e2e-drawing-engine.js`**（`WA_TEST=1` + 独立 `WA_CANVAS_DIR`，并在 `require('../main')` 前参照 `test/e2e-board.js` 将 `settings.get`/`settings.set` 拦截至进程内临时 Map，杜绝本机旧配置干扰及污染仓库 `data/settings.json`）：
    - 白板进入涂鸦态：默认 `drawStyle === 'clean'`，验证二级属性条可见、直线(`L`)/椭圆(`O`)/序号(`N`)绘制与序号自动递增 ①→②→③；
    - 风格切换：`clean` ↔ `sketch` 切换触发持久化与广播；新建便签验证正体无倾斜 vs 手写体带倾斜；老存档无 `style` 字段保持 `sketch` 渲染；
    - 对象选择与编辑：切 `select` (`V`) 选中空心方框边框（验证点框中心不误中框而能点中框内元素）、拖移平移、拖控制点改尺寸/端点（含带 `scale` 烘焙）、选中后改色/改粗细/切风格、方向键微调、`Delete` 删除；
