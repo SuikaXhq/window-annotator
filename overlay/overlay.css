@@ -28,6 +28,10 @@ body.draw.tool-eraser .note,
 body.draw.tool-eraser .loupe { pointer-events: none; }
 body.draw.tool-select .note.sel { background: transparent; outline: none; }
 
+/* 选中元素右上角「圆圈红叉」悬停反馈 */
+#selection-svg .sel-delete { filter: drop-shadow(0 2px 4px rgba(0,0,0,.35)); }
+#selection-svg .sel-delete.hover .sel-delete-bg { fill: #dc2626; }
+
 /* 画布内粘贴图片贴片（位于 SVG 涂鸦层之下，支持在其上直接涂鸦标注） */
 .stamp {
   position: absolute; pointer-events: none; overflow: hidden;
@@ -158,9 +162,11 @@ body.view #ink-badge { display: none; }        /* 查看模式不调透明度,�
 }
 #shot-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-/* 截图那一下:把工具条/二级条/选框/描边/提示牌全部硬藏(别进画面),抓完由 restoreToolbar 重播液态弹入复原 */
+/* 截图那一下:把工具条/二级条/选框/浮层/描边/提示牌全部硬藏(别进画面),抓完由 restoreToolbar 重播液态弹入复原 */
 body.shooting #toolbar,
 body.shooting #sub-toolbar,
+body.shooting #shape-popover,
+body.shooting #clear-confirm,
 body.shooting #selection-svg,
 body.shooting #more-panel,
 body.shooting #frame,
@@ -196,10 +202,81 @@ body.shooting #board-hud { visibility: hidden !important; }
   transform: translateX(-50%) scaleX(.62) scaleY(.8);
 }
 
-/* 二级属性条：紧贴主条下方独立胶囊，仅涂鸦态可见，不影响主条宽度与窗口查看态穿透 */
+/* 主栏形状合并按钮右下角微小展开提示角标 */
+#shape-btn.has-sub::after {
+  content: '';
+  position: absolute; right: 3px; bottom: 3px;
+  width: 0; height: 0; pointer-events: none;
+  border-style: solid; border-width: 0 0 4.5px 4.5px;
+  border-color: transparent transparent rgba(255,255,255,.65) transparent;
+}
+#shape-btn-icon { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+#shape-btn-icon svg.ic { width: 16px; height: 16px; }
+
+/* 形状悬停展开菜单（鼠标悬停主栏形状按钮时浮出） */
+#shape-popover {
+  position: fixed; top: 56px; left: 50%; z-index: 22;
+  display: inline-flex; align-items: center; gap: 3px;
+  padding: 4px 6px; border-radius: 12px;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  background: linear-gradient(180deg, rgba(46,46,52,.96), rgba(20,20,24,.98));
+  border: 1px solid rgba(255,255,255,.14);
+  box-shadow: 0 10px 28px rgba(0,0,0,.42), inset 0 1px .5px rgba(255,255,255,.34);
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translateX(-50%) translateY(-4px) scale(.96);
+  transition: opacity .13s ease, transform .15s cubic-bezier(.22,1,.36,1), visibility 0s linear .15s;
+}
+body.draw #shape-popover.open {
+  opacity: 1; visibility: visible; pointer-events: auto;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition-delay: 0s;
+}
+#shape-popover .shape-opt {
+  border: none; background: transparent; color: rgba(255,255,255,.86);
+  height: 26px; padding: 0 8px; border-radius: 8px; cursor: pointer;
+  display: inline-flex; align-items: center; gap: 5px;
+  font-size: 12px; line-height: 1; white-space: nowrap;
+}
+#shape-popover .shape-opt:hover { background: rgba(255,255,255,.14); color: #fff; }
+#shape-popover .shape-opt.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
+#shape-popover .shape-opt svg.ic {
+  width: 15px; height: 15px; display: block; pointer-events: none;
+  fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+}
+
+/* 清空画布防误触确认气泡 */
+#clear-confirm {
+  position: fixed; top: 56px; left: 50%; z-index: 23;
+  display: inline-flex; align-items: center; gap: 7px;
+  max-width: calc(100vw - 16px);
+  padding: 6px 10px; border-radius: 12px;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  background: linear-gradient(180deg, rgba(46,46,52,.97), rgba(20,20,24,.99));
+  border: 1px solid rgba(255,255,255,.16);
+  box-shadow: 0 12px 30px rgba(0,0,0,.46), inset 0 1px .5px rgba(255,255,255,.32);
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translateX(-50%) translateY(-4px) scale(.96);
+  transition: opacity .13s ease, transform .15s cubic-bezier(.22,1,.36,1), visibility 0s linear .15s;
+}
+body.draw #clear-confirm.open {
+  opacity: 1; visibility: visible; pointer-events: auto;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition-delay: 0s;
+}
+#clear-confirm-text { color: rgba(255,255,255,.92); font-size: 12px; white-space: nowrap; }
+#clear-confirm button {
+  border: none; height: 24px; padding: 0 9px; border-radius: 7px; cursor: pointer;
+  font-family: inherit; font-size: 12px; line-height: 24px; white-space: nowrap;
+}
+#clear-confirm-cancel { background: rgba(255,255,255,.12); color: rgba(255,255,255,.88); }
+#clear-confirm-cancel:hover { background: rgba(255,255,255,.2); color: #fff; }
+#clear-confirm-ok { background: #e5484d; color: #fff; font-weight: 600; }
+#clear-confirm-ok:hover { background: #dc2626; }
+
+/* 按需上下文副栏：仅当前工具或选中对象需要粗细/大小/颜色/风格/橡皮模式/序号微调时显示 */
 #sub-toolbar {
   position: fixed; top: 58px; left: 50%; z-index: 17;
-  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px;
+  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 4px;
   max-width: calc(100vw - 12px);
   padding: 4px 9px; border-radius: 16px;
   font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
@@ -210,9 +287,9 @@ body.shooting #board-hud { visibility: hidden !important; }
   box-shadow: 0 8px 24px rgba(0,0,0,.34), inset 0 1px .5px rgba(255,255,255,.32);
   opacity: 0; visibility: hidden; pointer-events: none;
   transform: translateX(-50%) translateY(-4px) scale(.97);
-  transition: opacity .16s ease, transform .18s cubic-bezier(.22,1,.36,1), visibility 0s linear .18s;
+  transition: opacity .15s ease, transform .17s cubic-bezier(.22,1,.36,1), visibility 0s linear .17s;
 }
-body.draw #sub-toolbar {
+body.draw #sub-toolbar.visible {
   opacity: 1; visibility: visible; pointer-events: auto;
   transform: translateX(-50%) translateY(0) scale(1);
   transition-delay: 0s;
@@ -220,8 +297,12 @@ body.draw #sub-toolbar {
 body.view #sub-toolbar {
   opacity: 0; visibility: hidden; pointer-events: none;
 }
-#sub-toolbar .sub-group { display: inline-flex; align-items: center; gap: 3px; }
-#sub-toolbar .sub-sep { width: 1px; height: 15px; background: rgba(255,255,255,.14); margin: 0 2px; }
+#sub-toolbar .sub-part { display: none; align-items: center; gap: 3px; }
+#sub-toolbar .sub-part.show { display: inline-flex; }
+#sub-toolbar .sub-part.has-sep {
+  margin-left: 3px; padding-left: 7px;
+  border-left: 1px solid rgba(255,255,255,.15);
+}
 #sub-toolbar .sub-btn {
   border: none; background: transparent; color: rgba(255,255,255,.85);
   width: 24px; height: 24px; border-radius: 7px; cursor: pointer;
@@ -230,7 +311,6 @@ body.view #sub-toolbar {
 }
 #sub-toolbar .sub-btn:hover { background: rgba(255,255,255,.14); }
 #sub-toolbar .sub-btn.active { background: rgba(255,255,255,.22); color: #fff; }
-#sub-toolbar .sub-btn.danger:hover { background: rgba(229,72,77,.82); color: #fff; }
 #sub-toolbar .sub-btn svg.ic {
   width: 15px; height: 15px; display: block; pointer-events: none;
   fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
@@ -257,10 +337,6 @@ body.view #sub-toolbar {
 }
 #sub-toolbar .seg-btn:hover { color: #fff; }
 #sub-toolbar .seg-btn.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
-#eraser-actions, #sel-actions, #step-num-ctrl { display: none !important; }
-body.draw.tool-eraser #eraser-actions { display: inline-flex !important; }
-#sel-actions.open { display: inline-flex !important; }
-#step-num-ctrl.open { display: inline-flex !important; }
 #step-num-input {
   width: 32px; height: 22px; border: 1px solid rgba(255,255,255,.2); border-radius: 6px;
   background: rgba(0,0,0,.35); color: #fff; text-align: center;
@@ -302,11 +378,9 @@ body[data-toolbar-tier="medium"] #toolbar {
 }
 body[data-toolbar-tier="medium"] #app-name { display: none; }
 body[data-toolbar-tier="medium"] #toolbar .sep { margin-left: 1px; margin-right: 1px; }
-body[data-toolbar-tier="medium"] #toolbar button { width: 24px; height: 24px; font-size: 14px; }
-body[data-toolbar-tier="medium"] #toolbar button svg.ic { width: 15px; height: 15px; }
-body[data-toolbar-tier="medium"] #colors { gap: 2px; padding-left: 1px; padding-right: 1px; }
-body[data-toolbar-tier="medium"] .swatch { width: 13px; height: 13px; }
-body[data-toolbar-tier="medium"] #done { padding-left: 7px; padding-right: 7px; font-size: 12.5px !important; }
+body[data-toolbar-tier="medium"] #toolbar button { width: 26px; height: 26px; font-size: 14px; }
+body[data-toolbar-tier="medium"] #toolbar button svg.ic { width: 16px; height: 16px; }
+body[data-toolbar-tier="medium"] #done { padding-left: 9px; padding-right: 9px; font-size: 12.5px !important; }
 
 body[data-toolbar-tier="narrow"] #toolbar,
 body[data-toolbar-tier="tiny"] #toolbar { gap: 1px; padding-left: 5px; padding-right: 5px; }

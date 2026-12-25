@@ -263,5 +263,29 @@ check('translateItem 与 resizeItemByHandle 正确处理端点、8 向、stamp �
   assert.ok(near(pen.points[2][0], 200) && near(pen.points[2][1], 100));
 });
 
+// 8) 选中态右上角圆圈红叉删除按钮定位（不与控制柄重叠、支持缩放抵消与旋转便签）
+check('getSelectionSpec 返回右上角外侧 deleteBtn 且不与任何控制柄重叠', () => {
+  const rect = { id: 1, type: 'rect', style: 'clean', from: [100, 80], to: [260, 180] };
+  const rSpec = geom.getSelectionSpec(rect, { zoom: 1 });
+  assert.ok(rSpec && rSpec.deleteBtn && Number.isFinite(rSpec.deleteBtn.x) && Number.isFinite(rSpec.deleteBtn.y));
+  // 应落在右上角 (260, 80) 外侧
+  assert.ok(rSpec.deleteBtn.x > 260 && rSpec.deleteBtn.y < 80);
+  for (const h of rSpec.handles) {
+    assert.ok(Math.hypot(rSpec.deleteBtn.x - h.x, rSpec.deleteBtn.y - h.y) >= 14);
+  }
+
+  // 两点线型对象同样不压住 start/end 端点控制柄
+  const arrow = { id: 2, type: 'arrow', style: 'clean', from: [50, 120], to: [200, 60] };
+  const aSpec = geom.getSelectionSpec(arrow, { zoom: 1 });
+  assert.ok(aSpec && aSpec.deleteBtn);
+  for (const h of aSpec.handles) {
+    assert.ok(Math.hypot(aSpec.deleteBtn.x - h.x, aSpec.deleteBtn.y - h.y) >= 14);
+  }
+
+  // zoom=2 时逻辑偏移减半保持屏幕视觉距离恒定
+  const zSpec = geom.getSelectionSpec(rect, { zoom: 2 });
+  assert.ok(zSpec.deleteBtn.x - 260 < rSpec.deleteBtn.x - 260);
+});
+
 console.log(fails === 0 ? `ALL PASS (${n})` : `${fails}/${n} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

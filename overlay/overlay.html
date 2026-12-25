@@ -49,7 +49,7 @@
     <!-- 截图完成提示:点 📷 截完窗口(含标注)后短暂显示"已复制到剪贴板" -->
     <div id="shot-toast"></div>
 
-    <!-- 标注模式主工具条 -->
+    <!-- 标注模式主工具条（全工具收归主栏，颜色与属性移至按需副栏） -->
     <div id="toolbar" class="hoverable">
       <div id="tool-ink"></div><!-- 滑动的高亮胶囊:在工具间平滑滑动,指示当前工具 -->
       <span id="app-name"></span>
@@ -59,16 +59,15 @@
         <svg class="ic" viewBox="0 0 24 24"><path d="M5 4l6.2 15.5 2.4-5.7 5.7-2.4z"/></svg></button>
       <button class="tool active" data-tool="pen"    title="画笔 (1)">✏️</button>
       <button class="tool" data-tool="arrow"  title="箭头 (2)">↗</button>
-      <button class="tool" data-tool="rect"   title="方框(框住重点) (3)">▭</button>
+      <button class="tool has-sub" id="shape-btn" data-tool="rect" data-shape="rect" title="形状：方框 (3) · 悬停切换椭圆 / 直线">
+        <span id="shape-btn-icon">▭</span></button>
       <button class="tool" data-tool="hl"     title="荧光笔(划一道自动拉平) (4)">▆</button>
       <button class="tool" data-tool="note"   title="文字便签 (5)">Aa</button>
+      <button class="tool" data-tool="step"   title="序号气泡 (N) · 自动递增 ①②③">
+        <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8.5v7M10.4 10l1.6-1.5"/></svg></button>
       <button class="tool" data-tool="eraser" title="橡皮 (6) · 右键切对象/精确模式 · 滚轮调大小"><svg class="ic" viewBox="0 0 24 24"><path d="m7 21-4.3-4.3a2.4 2.4 0 0 1 0-3.4l9.6-9.6a2.4 2.4 0 0 1 3.4 0l5.6 5.6a2.4 2.4 0 0 1 0 3.4L13 21"/><path d="M22 21H8"/><path d="m5 11 9 9"/></svg></button>
       <button class="tool" data-tool="ruler"  title="测量标尺(拖框量物理像素) (7)">📐</button>
       <button class="tool" data-tool="loupe"  title="放大镜(框一块放大 · 那一刻的快照) (8)"><svg class="ic" viewBox="0 0 24 24"><circle cx="10.5" cy="10.5" r="7"/><path d="m21 21-4.6-4.6"/><path d="M10.5 7.5v6M7.5 10.5h6"/></svg></button>
-      <span class="sep"></span>
-      <span id="colors"></span>
-      <button id="eyedropper" title="从屏幕上取色(吸管)· 取到的颜色作为画笔色">
-        <svg class="ic" viewBox="0 0 24 24"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4Z"/></svg></button>
       <span class="sep"></span>
       <button id="shot"  title="截图当前窗口(含标注),复制到剪贴板 · 右键=框选区域截图">
         <svg class="ic" viewBox="0 0 24 24"><path d="M4 9a2 2 0 0 1 2-2h1.6l.9-1.5A1 1 0 0 1 9.4 5h5.2a1 1 0 0 1 .9.5L16.4 7H18a2 2 0 0 1 2 2v7a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2z"/><circle cx="12" cy="12.8" r="3"/></svg></button>
@@ -85,45 +84,53 @@
       <button id="board-close" title="关闭并归档到历史 (Ctrl+W)">×</button>
     </div>
 
-    <!-- 二级属性条（仅涂鸦态显现，不加 hoverable 避免干扰窗口查看态穿透） -->
+    <!-- 形状悬停展开菜单（鼠标悬停主栏形状按钮时浮出切换矩形/椭圆/直线） -->
+    <div id="shape-popover" aria-hidden="true">
+      <button class="shape-opt active" data-shape-opt="rect" title="方框 (3) · 按住 Shift 锁正方形">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/></svg><span>方框</span></button>
+      <button class="shape-opt" data-shape-opt="ellipse" title="椭圆/正圆 (O) · 按住 Shift 锁正圆">
+        <svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg><span>椭圆</span></button>
+      <button class="shape-opt" data-shape-opt="line" title="直线 (L) · 按住 Shift 吸附 45°">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M5 19L19 5"/></svg><span>直线</span></button>
+    </div>
+
+    <!-- 按需上下文副栏（仅当前工具或选中对象需要粗细/大小/颜色/风格/橡皮模式/序号微调时显现） -->
     <div id="sub-toolbar">
-      <div class="sub-group" id="sub-shapes">
-        <button class="tool sub-btn" data-tool="line" title="直线 (L) · 按住 Shift 吸附 45°">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M5 19L19 5"/></svg></button>
-        <button class="tool sub-btn" data-tool="ellipse" title="椭圆/正圆 (O) · 按住 Shift 锁正圆">
-          <svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg></button>
-        <button class="tool sub-btn" data-tool="step" title="序号气泡 (N) · 自动递增 ①②③">
-          <svg class="ic" viewBox="0 0 24 24"><circle cx="12" cy="12" r="8"/><path d="M12 8.5v7M10.4 10l1.6-1.5"/></svg></button>
-      </div>
-      <span class="sub-sep"></span>
-      <div class="sub-group" id="sub-widths" title="线条粗细 / 字号 / 气泡大小">
+      <div class="sub-part" id="sub-widths" title="线条粗细 / 字号 / 气泡大小">
         <button class="width-btn" data-width="s" title="细 (S)"><span class="wdot wdot-s"></span></button>
         <button class="width-btn active" data-width="m" title="中 (M)"><span class="wdot wdot-m"></span></button>
         <button class="width-btn" data-width="l" title="粗 (L)"><span class="wdot wdot-l"></span></button>
         <button class="width-btn" data-width="xl" title="特粗 (XL)"><span class="wdot wdot-xl"></span></button>
       </div>
-      <span class="sub-sep"></span>
-      <div class="sub-seg" id="sub-style" title="绘图风格切换">
-        <button class="seg-btn active" data-style="clean" title="规整标准几何风">规整</button>
-        <button class="seg-btn" data-style="sketch" title="手绘随性风">手绘</button>
+      <div class="sub-part" id="sub-colors">
+        <span id="colors"></span>
+        <button id="eyedropper" class="sub-btn" title="从屏幕上取色(吸管)· 取到的颜色作为画笔色">
+          <svg class="ic" viewBox="0 0 24 24"><path d="m2 22 1-1h3l9-9"/><path d="M3 21v-3l9-9"/><path d="m15 6 3.4-3.4a2.1 2.1 0 1 1 3 3L18 9l.4.4a1 1 0 1 1-3 3l-3.8-3.8a1 1 0 1 1 3-3l.4.4Z"/></svg></button>
       </div>
-      <div class="sub-group" id="eraser-actions">
-        <span class="sub-sep"></span>
+      <div class="sub-part" id="sub-style-part">
+        <div class="sub-seg" id="sub-style" title="绘图风格切换">
+          <button class="seg-btn active" data-style="clean" title="规整标准几何风">规整</button>
+          <button class="seg-btn" data-style="sketch" title="手绘随性风">手绘</button>
+        </div>
+      </div>
+      <div class="sub-part" id="eraser-actions">
         <div class="sub-seg" id="sub-eraser-mode" title="橡皮擦模式（右键橡皮图标也可快切）">
           <button class="seg-btn active" data-eraser-mode="object" title="对象擦除：整笔/整对象移除">对象</button>
           <button class="seg-btn" data-eraser-mode="precision" title="精确擦除：局部截断画笔与直线">精确</button>
         </div>
       </div>
-      <div class="sub-group" id="sel-actions">
-        <span class="sub-sep"></span>
-        <div class="sub-group" id="step-num-ctrl">
-          <button class="sub-btn step-adj" id="step-num-dec" title="序号减 1">−</button>
-          <input id="step-num-input" type="text" inputmode="numeric" maxlength="3" title="修改气泡序号 (1-999)" />
-          <button class="sub-btn step-adj" id="step-num-inc" title="序号加 1">+</button>
-        </div>
-        <button class="sub-btn danger" id="sel-delete" title="删除选中对象 (Delete)">
-          <svg class="ic" viewBox="0 0 24 24"><path d="M5 7h14"/><path d="M9.5 7V5.5a1 1 0 0 1 1-1h3a1 1 0 0 1 1 1V7"/><path d="M6.7 7l.8 11.4a1.4 1.4 0 0 0 1.4 1.3h6.2a1.4 1.4 0 0 0 1.4-1.3L18 7"/></svg></button>
+      <div class="sub-part" id="step-num-ctrl">
+        <button class="sub-btn step-adj" id="step-num-dec" title="序号减 1">−</button>
+        <input id="step-num-input" type="text" inputmode="numeric" maxlength="3" title="修改气泡序号 (1-999)" />
+        <button class="sub-btn step-adj" id="step-num-inc" title="序号加 1">+</button>
       </div>
+    </div>
+
+    <!-- 清空画布防误触确认气泡 -->
+    <div id="clear-confirm" aria-hidden="true">
+      <span id="clear-confirm-text">清空当前画布标注？</span>
+      <button id="clear-confirm-cancel" type="button">取消</button>
+      <button id="clear-confirm-ok" type="button">确认清空</button>
     </div>
 
     <div id="more-panel" class="hoverable" aria-hidden="true"></div>

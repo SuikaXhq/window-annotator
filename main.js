@@ -109,7 +109,7 @@ function createOverlay(targetHwnd, info) {
     frame: false, transparent: true, resizable: false, movable: false,
     skipTaskbar: true, hasShadow: false, fullscreenable: false,
     type: 'toolbar', show: false,
-    webPreferences: { nodeIntegration: true, contextIsolation: false },
+    webPreferences: { nodeIntegration: true, contextIsolation: false, backgroundThrottling: false },
   });
   win.setAlwaysOnTop(true, 'screen-saver');
   win.setMenu(null);
