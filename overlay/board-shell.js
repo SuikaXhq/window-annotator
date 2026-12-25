@@ -313,7 +313,7 @@
       if (surfaceEl) {
         surfaceEl.addEventListener('mousedown', (e) => {
           if (!active || e.button !== 0) return;
-          if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #more-panel, #chip, #board-resize-handles, #board-drag-bar')) return;
+          if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #shape-popover, #clear-confirm, #more-panel, #chip, #board-resize-handles, #board-drag-bar')) return;
           const state = host.getState();
           if (state.mode === 'view') {
             e.preventDefault();
@@ -327,7 +327,7 @@
 
         surfaceEl.addEventListener('dblclick', (e) => {
           if (!active) return;
-          if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #more-panel, #chip, #board-resize-handles')) return;
+          if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #shape-popover, #clear-confirm, #more-panel, #chip, #board-resize-handles')) return;
           const state = host.getState();
           if (state.mode === 'view') {
             e.preventDefault();
