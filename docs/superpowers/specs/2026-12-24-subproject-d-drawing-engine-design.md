@@ -76,8 +76,10 @@
 })();
 ```
 
-2. **既有渲染测试契约保护**：`overlay.js` 必须保留既有全局符号的名称与外部可调用语义，确保 `test/browser-itemzoom.cjs` 与 `test/e2e-board.js` 零回归：
-   - 保留全局绑定：`items`、`addItem`、`editNote`、`selectTool`、`setWheelMode`、`wheelMode`、`elCache`、`eraserRadius`、`liveRegions`、`easedOff`、`applyRegions`。
+2. **既有渲染测试契约保护**：`overlay.js` 必须保留既有全局符号的名称与外部可调用语义，确保 `test/browser-itemzoom.cjs`、`test/e2e-board.js`、`test/e2e-eraser.js`、`test/e2e-keywheel.js`、`test/e2e-tabswitch.js` 零回归：
+   - 保留全局绑定：`items`、`addItem`、`editNote`、`selectTool`、`setWheelMode`、`wheelMode`、`elCache`、`eraserRadius`、`updateRing`、`tool`、`color`、`COLORS`、`drawing`、`regionShotArm`、`loupeZoom`、`loupeShape`、`colorsBox`、`customSwatch`、`geo`、`liveRegions`、`easedOff`、`applyRegions`、`snapRegions`；
+   - 选中对象引用一律使用 `selectedId`（按需从 `items` 实时查表，替代旧易悬空的对象引用 `activeNote`），防止 Undo/Redo 替换 `items[idx]` 实例后编辑改到旧对象；
+   - `init` 收到缺省 `drawStyle` / `eraserMode` / `itemAssets` 的最小测试载荷时，安全回退为 `'clean'` / `'object'` / `{}`。
 
 ---
 
@@ -197,19 +199,23 @@
 5. #selection-svg     （新增：选中虚线框 + 控制点手柄，仅 draw 模式可见，body.shooting 时隐藏）
 ```
 
-**CSS 定位一致性约束**：
+**CSS 定位与层叠一致性约束**：
 - 默认 `window` 模式：`#stamps`、`#canvas`、`#notes`、`#selection-svg` 均为 `position: fixed; inset: 0; width: 100%; height: 100%;`。
 - `board` 与 `image` 模式：`#stamps`、`#canvas`、`#notes`、`#selection-svg` 均覆写为 `position: absolute; inset: 0; width: 100%; height: 100%; overflow: visible;`——必须设 `overflow: visible` 以防画布边缘选中控制柄被 SVG 默认 `overflow: hidden` 裁切。
+- **`#selection-svg` 层级上限**：`#selection-svg` 仅依靠 `#board-stage` 内部 DOM 顺序位于 `#notes` 之上（或设置 `z-index <= 3`），**严禁高于 `#board-drag-bar`（`z-index: 10`）与 `#board-resize-handles`（`z-index: 12`）**，避免 `select` 模式下 `pointer-events: auto` 遮挡白板/贴图的 8 向拉边与顶部拖动条。
 
 ### 4.2 指针事件流与 CSS 防冲突约定
 
 1. **SVG 实心子元素可命中**：
    - `overlay.css` 保留 `body.draw #canvas [data-id] { pointer-events: stroke; }`，同时补充 `body.draw #canvas .arrow-head, body.draw #canvas .step-item, body.draw #canvas .step-item * { pointer-events: all; }`，防止 `stroke="none"` 的实心箭尖和序号气泡圆盘/数字无法接收悬停高亮或 `zoomItemAt` 直接命中。
 2. **分工具指针接管机制（杜绝与 `.note`/`.loupe` 抢事件或出现红蓝双框）**：
-   - **非 `select` 工具（如 `pen`/`arrow`/`rect`/`note`/`eraser` 等）**：
+   - **普通绘制工具（非 `select` 且非 `eraser`，如 `pen`/`arrow`/`rect`/`note` 等）**：
      - `#stamps` 保持 `pointer-events: none`（允许直接在贴片上落笔涂鸦）；
      - `#selection-svg` 保持 `pointer-events: none`（即使没有选框也不阻挡下层）；
      - `.note` 与 `.loupe` 保持既有 `pointer-events: auto` 与直接拖移/双击改字/滚轮调字号行为（100% 兼容 `browser-itemzoom.cjs`）。
+   - **橡皮擦工具（`body.draw.tool-eraser`）**：
+     - 显式设置 `body.draw.tool-eraser .note, body.draw.tool-eraser .loupe { pointer-events: none; }`，并移除原 `bindNote`、`bindLoupe` 内的 `if (tool === 'eraser') { deleteItem(item.id); return; }` 短路分支；
+     - 确保在便签或放大镜上按下起笔拖擦时，事件直达 `#canvas` 正常启动橡皮拖擦手势，统一走 `hitTestCircle` 圆形判定与单手势 `replace` 原子事务，且滑过便签/放大镜时不露出 `cursor: grab` 遮挡橡皮圆圈。
    - **`select` 工具（`body.draw.tool-select`）**：
      - `#selection-svg` 启用 `pointer-events: auto` 并置于 `#notes` 之上，由 `WASelectionLayer` 统一接管左键点选、拖移、控制柄拖拽、双击（双击便签进编辑态、双击序号气泡聚焦 `#step-num-input`）与悬停动态光标（`move` / `nwse-resize` / `nesw-resize` / `ns-resize` / `ew-resize` / `default`）；
      - `body.draw.tool-select .note:not(.editing), body.draw.tool-select .loupe` 设为 `pointer-events: none`，并隐藏旧红框 `.note.sel` 样式（统一由蓝色 `#selection-svg` 选框呈现，彻底消灭红蓝双选框打架）；
@@ -247,7 +253,7 @@
    - `ellipse`：**仅判定椭圆轮廓线**，采用精确无三角函数的一阶梯度法向距公式：
      $$u^2 = \frac{(x - cx)^2}{rx^2} + \frac{(y - cy)^2}{ry^2}, \quad g = 2\sqrt{\frac{(x - cx)^2}{rx^4} + \frac{(y - cy)^2}{ry^4}}, \quad d = \begin{cases} \min(rx, ry), & g < 10^{-9} \\ \frac{|u^2 - 1|}{g}, & \text{otherwise} \end{cases}$$
      判定 $d \le \text{tol}$（空心内部绝不误拦，极扁椭圆斜边也精准不漏点）。
-   - `pen` / 老版 `hl`：点到折线所有相邻点线段的最短距离 `<= tol`。
+   - `pen` / 老版 `hl`：点到折线所有相邻点线段的最短距离 `<= tol`；当 `points.length === 1`（单点落笔或测试注入单点笔迹）时退化为点到 `points[0]` 的欧氏距离 `<= tol`。
 3. **底层贴片层**（`stamp`）：减去 `(0, dy)` 并按 `1 / scale` 绕中心逆缩放后，点落入 `[x, x+w] × [y, y+h]` 即命中。
 
 ### 5.2 双模式橡皮擦与 `stamp` 保护（`object` 对象擦除 ↔ `precision` 精确局部擦除）
@@ -264,11 +270,14 @@
 - **模式 1：`object`（对象擦除 — 默认）**：
   - 对每个可见对象调用 `WADrawGeom.hitTestCircle(item, [lx, ly], lr, opts)`，命中即整对象移除。
 - **模式 2：`precision`（精确局部擦除 — `WADrawGeom.eraseItemWithCircle`）**：
-  - **自由画笔 `pen` 与老版 `points` 型 `hl`**：先对 `scale !== 1` 的笔迹副本烘焙 `scale`，随后以有效半径 `effR = lr + strokeWidth / 4` 对折线每段 $P_i \to P_{i+1}$ 与橡皮圆求解精确交点参数 $t \in [0, 1]$（标准二次方程），剔除落入圆内的子段、在交点处精确断开并保留圆外剩余子折线（丢弃总弧长 `< 2px` 的极短残渣点）；剩余的 $k \ge 1$ 段原位替换为独立纯矢量 `pen`（或老版 `hl`）对象，继承原 `color`、`strokeWidth`、`roff0` 并分配新唯一 `id`（依然支持透明窗口、滚动跟随、二次选择移动与高清导出）；若全段均被擦除则删除原对象。
-  - **直线 `line`**：同理按精确直线-圆交点裁剪为剩余 0 / 1 / 2 段子 `line`（丢弃长度 `< 4px` 的残渣段，继承 `style`、`color`、`strokeWidth`、`seed`、`roff0`）。
+  - **自由画笔 `pen` 与老版 `points` 型 `hl`**：先对 `scale !== 1` 的笔迹副本烘焙 `scale`（**同时将 `strokeWidth` 乘以 `scale` 烘焙并用于 `effR`**，防止已放大过的粗笔迹被擦断后剩余两段突然变细），随后以有效半径 `effR = lr + bakedStrokeWidth / 4` 进行裁剪：
+    - 若 `points.length === 1`（单点笔迹）：点到圆心距离 `<= effR` 则删除，否则保持不变；
+    - 常规折线：对每段 $P_i \to P_{i+1}$ 与橡皮圆求解精确交点参数 $t \in [0, 1]$（标准二次方程），剔除落入圆内的子段、在交点处精确断开并保留圆外剩余子折线（丢弃总弧长 `< 2px` 的极短残渣点）；剩余的 $k \ge 1$ 段原位替换为独立纯矢量 `pen`（或老版 `hl`）对象，继承原 `color`、`bakedStrokeWidth`、`roff0` 并分配新唯一 `id`（依然支持透明窗口、滚动跟随、二次选择移动与高清导出）；若全段均被擦除则删除原对象。
+  - **直线 `line`**：同理先对 `scale !== 1` 副本烘焙坐标与线宽，再按精确直线-圆交点裁剪为剩余 0 / 1 / 2 段子 `line`（丢弃长度 `< 4px` 的残渣段，继承 `style`、`color`、`bakedStrokeWidth`、`seed`、`roff0`）。
   - **其余完整语义图元（`arrow`、`rect`、`ellipse`、直带 `hl`、`step`、`note`、`ruler`、`loupe`）**：保持不可劈裂语义，按 `hitTestCircle` 精确几何轮廓/主体相交时整对象移除。
 - **单手势原子撤销事务（`replace`）**：
-  - 从橡皮擦 `mousedown` 开始至 `mouseup` 结束记为一次擦除手势（记录手势开始前画布初始对象快照表 `origById`；若中途窗口 `blur` 或切回 `view` 模式，亦主动调用 `finishEraserGesture()` 结算提交，避免丢历史）；
+  - 从橡皮擦 `mousedown` 开始至 `mouseup` 结束记为一次擦除手势（记录手势开始前画布初始对象快照表 `origById`）；
+  - **全路径前置幂等结算**：除正常 `mouseup` 外，凡在手势进行中触发 `window.blur`、切回 `view` 模式、`undo()`、`redo()`、`clear` 或 `selectTool()`，均须先幂等调用 `finishEraserGesture()` 结算提交当前手势，杜绝 `origById` 快照与变更后的 `items` 错位破坏历史栈；
   - 手势期间无论连续拖擦多少帧、擦除多个对象或把一条笔迹多次切段，均只在手势结束时汇总本次净变化：`removed`（本次被删除或被切分的原始对象及其手势前原始索引，按原 `index` 升序排列）与 `added`（松手时画布中最终保留的新增切分片段及其最终索引，按最终 `index` 升序排列），提交 **1 条原子 `replace` 事务**（无变化则不入栈）；
   - 单次按 `Ctrl+Z` 即完整复原整次拖擦手势前的全部原始笔迹，按 `Ctrl+Y` 一键重做整次擦除，且不拷贝画布上未受影响的无关对象或大 `loupe` 快照。
 
@@ -317,6 +326,7 @@
    - 新增 **2 个高频入口**：
      - `select`（选择工具，位于 `#wheel-mode` 之后、`pen` 之前，线性指针 SVG 图标，`title="选择与编辑 (V)"`）；
      - `redo`（重做按钮，位于 `#undo` 右侧，线性向右弯箭头 SVG 图标，`title="重做 (Ctrl+Y / Ctrl+Shift+Z)"`）。
+   - **禁用态样式红线（兼容 `test/e2e-toolbaranim.js`）**：`#undo`、`#redo` 等按钮在禁用态（`:disabled`）仅设置 `opacity: .36; cursor: default;` 并将悬浮/按压动效限定在 `:not(:disabled):hover` / `:not(:disabled):active`，**严禁对 `:disabled` 按钮设置 `pointer-events: none`**（防止 `test/e2e-toolbaranim.js` 在空画布时对 `#undo` 执行 `document.elementFromPoint` 穿透失败）。
    - **分档阈值与像素核算**：`applyToolbarTier()` 使用 **`860 / 595 / 355`** 断点（`width >= 860 ? 'wide' : width >= 595 ? 'medium' : width >= 355 ? 'narrow' : 'tiny'`），并在 `init` 更新完 `surfaceKind` 后主动补调一次 `applyToolbarTier()`（确保 `< 355px` 独立贴图首载即正确收拢 `#wheel-mode`），严格满足测试点 `900=wide`、`600=medium`、`420=narrow`、`320=tiny` 且全宽零溢出：
 
 | 档位 | 视口宽度 | 主条可见项 | 按钮/色块规格 | 实算最大主条宽（`window` / 含 `×` 白板） | `e2e-responsive-toolbar.js` 校验 |
@@ -363,7 +373,7 @@ const editingText = !!(el && (el.isContentEditable || el.tagName === 'INPUT' || 
 | `↑ ↓ ← →` / `Shift+方向键` | 选中对象微调 `1px` / `10px` | 仅选中态且 `!editingText` 生效，执行 `e.preventDefault()` |
 | `Esc` | 退出文本编辑 → 取消框选截图 → 取消对象选中 → 退出涂鸦模式 | 逐级递进 |
 
-> 注：滚轮切工具模式（`wheelMode === 'tool'`）按扩充工具序 `['select', 'pen', 'line', 'arrow', 'rect', 'ellipse', 'hl', 'note', 'step', 'eraser', 'ruler', 'loupe']` 循环；数字键 `1~8` 走独立常量 `NUMBER_TOOLS` 永不偏移。
+> 注：滚轮切工具模式（`wheelMode === 'tool'`）按扩充工具序 `WHEEL_TOOLS = ['select', 'pen', 'line', 'arrow', 'rect', 'ellipse', 'hl', 'note', 'step', 'eraser', 'ruler', 'loupe']` 循环（实施时同步更新 `test/e2e-keywheel.js` 的工具循环顺序断言，详见 §10.3）；数字键 `1~8` 走独立常量 `NUMBER_TOOLS = ['pen', 'arrow', 'rect', 'hl', 'note', 'eraser', 'ruler', 'loupe']` 永不偏移。
 
 ---
 
@@ -429,7 +439,7 @@ const history = createHistory({ maxSteps: 100 });
    - 对 `type === 'stamp'` 对象拷贝并剥离任何瞬态 `dataURL` 字段，确保磁盘 JSON 永不写入大块 base64；
    - `main.js` 的 `annotations-changed` 窗口标注分支同步改为先经 `canvasStore.filterPersistable(items)` 清洗后再传给 `store.save(o.storeKey, clean)`，杜绝 `loupe` 或瞬态字段渗入 `data/annotations.json`。
 6. **`canvasStore.pruneOrphanItemAssets(extraReferencedFiles = [])` 与安全回收时机**：
-   - 扫描 `assets/` 下所有匹配 `/^item_.*\.png$/` 的文件；
+   - 先校验 `assetsDir` 是否存在（首次启动尚无目录时直接安全返回 `0`，`itemsDir` 不存在时按空集合处理，绝不抛 `ENOENT`）；扫描 `assets/` 下所有匹配 `/^item_.*\.png$/` 的文件；
    - 汇总全部活跃引用集合：磁盘 `data/canvases/items/*.json` 中所有画布的 `stamp.assetFile` + 调用方传入的 `extraReferencedFiles`（包括 `store.loadAll()` 全部窗口标注的引用 + 所有当前打开中的 `boards` 和 `overlays` 内存 items 引用）；
    - 仅删除完全无引用的孤立 `assets/item_*.png`，绝不触碰任何 `assets/img_*.png` 底图。
    - **强数据安全红线**：**禁止**在 `saveBoard` 因白板被清空而自动调用 `deleteCanvas(id)` 时隐式触发 `pruneOrphanItemAssets`（否则用户清空含 `stamp` 的白板 350ms 后，按 `Ctrl+Z` 救回并在重启后会丢失图片！）。`pruneOrphanItemAssets` 仅在以下两个绝对安全时机执行：
@@ -538,6 +548,8 @@ const history = createHistory({ maxSteps: 100 });
 - 全部既有 + 新增 Electron E2E 测试：
   - `test/e2e-drawing-engine.js`（新增）
   - `test/e2e-responsive-toolbar.js`（关键校验：900/600/420/320px 四档工具条零溢出）
+  - `test/e2e-keywheel.js`（同步更新 `wheelMode === 'tool'` 扩充工具循环断言并验证通过）
+  - `test/e2e-eraser.js`、`test/e2e-toolbaranim.js`、`test/e2e-tabswitch.js`（专项回归：双模式橡皮擦、`#undo` 禁用态命中、切标签页历史栈重置与单点笔迹）
   - `test/e2e-snip-pin.js`
   - `test/e2e-board.js`
   - `test/e2e-hotkeys-ui.js`
