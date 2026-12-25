@@ -23,11 +23,15 @@
    - 橡皮擦支持可选切换 **对象擦除（`object`，默认）** 与 **精确擦除（`precision`）** 并持久化记住偏好（选中橡皮时在二级属性条一键切换，或右键橡皮按钮快切，滚轮仍调橡皮半径）。
    - **对象擦除**：橡皮圆碰中线条或图形轮廓时整对象删除（空心框仅碰边框删，默认保护底层 `stamp` 贴片不误删）。
    - **精确擦除**：对自由画笔（`pen`）和直线（`line`）按橡皮圆精准截断擦除经过的局部片段，保留剩余纯矢量分段（仍支持透明窗口、缩放、二次选中编辑与高清导出）；其他完整图元碰中轮廓/主体删除，同样保护 `stamp` 贴片；整次按住拖擦手势打包为单条原子 Undo/Redo 事务。
-3. **双风格与新图形、线条粗细及二级属性条**
+3. **双风格与新图形、线条粗细及按需副栏布局**
    - 新增「规整标准几何风（`clean`）↔ 手绘风（`sketch`）」全局风格切换并持久化记忆（新装默认 `'clean'`；旧存档未带 `style` 字段的对象一律按 `'sketch'` 回退以保持原貌）；**便签字体与倾斜角度跟随风格联动**，单个已绘制对象支持独立互转风格。
    - 新增 3 种标注图形：**直线（`line`，`L`）**、**椭圆/正圆（`ellipse`，`O`）**、**序号气泡（`step`，`N`，①②③ 自动递增）**。
    - 新增 **4 档粗细预设**（`S / M / L / XL`），分别映射至画笔/几何线宽、荧光笔带宽、便签字号、序号气泡半径。
-   - 工具栏升级为 **「紧凑主胶囊 `#toolbar` + 上下文二级属性条 `#sub-toolbar`」** 双条架构：主条仅增 `select` 与 `redo`（四档响应式断点 `860/595/355` 严格零溢出），二级条承载扩展图形、4 档粗细、风格切换、橡皮模式切换与选中上下文编辑区。
+   - 工具栏采用 **「紧凑主胶囊 `#toolbar` + 按需上下文副栏 `#sub-toolbar`」** 双条架构：
+     - **全部工具收归主栏**：主栏容纳 `select`、`pen`、`arrow`、**形状合并按钮**（默认矩形 `rect`，鼠标悬停展开 `#shape-popover` 快捷切换矩形 `3` / 椭圆 `O` / 直线 `L`，主按钮同步展示当前形状图标）、`hl`、`note`、`step`（序号气泡）、`eraser`、`ruler`、`loupe` 以及动作组（`shot`/`undo`/`redo`/`clear`/`done`）；主栏四档响应式断点 `720/520/340` 极度宽裕零溢出；
+     - **色板/吸管迁入按需副栏**：`#colors` 与 `#eyedropper` 迁入 `#sub-toolbar`；副栏**按需显隐**——仅当当前工具或选中对象需要调整粗细/字号/颜色/风格/橡皮模式/序号数值时显现，切至 `loupe`、未选中的 `select` 或选中 `stamp`/`loupe` 时自动收起；
+     - **选中删除内置右上角红叉**：选中元素后在其右上角外侧渲染「圆圈红叉」删除按钮，零占副栏空间；
+     - **清空画布二次防误触确认**：点击主栏 `#clear` 弹出非阻塞确认气泡 `#clear-confirm`，确认后方执行清空（且仍保留 `Ctrl+Z` 一键救回）。
 4. **完整 Undo / Redo 与画布内 `Ctrl+V` 贴入图片**
    - 统一可逆命令事务栈（`src/draw-history.js`），补齐 **Redo（`Ctrl+Y` / `Ctrl+Shift+Z`）** 及工具栏重做按钮，支持撤销/重做新增、删除、移动、控点编辑、改色/粗细/风格、便签改字、滚轮缩放、精确/批量擦除手势以及 **一键救回「清空本画布」**。
    - 支持涂鸦态按 `Ctrl+V` 直接向当前画布粘贴剪贴板局部图片（生成 `stamp` 贴片元素，置于涂鸦图层之下以便在贴片上继续画箭头/圈重点/标序号）或纯文本（生成文字便签）；`stamp` 图片使用 `data/canvases/assets/item_*.png` 独立分片文件持久化，JSON 仅存轻量引用，全画布形态重启/重载均可还原，并支持安全孤立资产回收。
@@ -281,9 +285,13 @@
   - 手势期间无论连续拖擦多少帧、擦除多个对象或把一条笔迹多次切段，均只在手势结束时汇总本次净变化：`removed`（本次被删除或被切分的原始对象及其手势前原始索引，按原 `index` 升序排列）与 `added`（松手时画布中最终保留的新增切分片段及其最终索引，按最终 `index` 升序排列），提交 **1 条原子 `replace` 事务**（无变化则不入栈）；
   - 单次按 `Ctrl+Z` 即完整复原整次拖擦手势前的全部原始笔迹，按 `Ctrl+Y` 一键重做整次擦除，且不拷贝画布上未受影响的无关对象或大 `loupe` 快照。
 
-### 5.3 控制点形态与拖拽规则
+### 5.3 控制点形态、右上角圆圈红叉与拖拽规则
 
-当某对象被选中时，`#selection-svg` 渲染蓝色主选框（`#2589ff`，线宽 `1.5 / zoom` 抵消画布缩放）与白色圆心蓝边控制柄（视觉半径 `4.5 / zoom`，点击热区 `9 / zoom`）：
+当某对象被选中时，`#selection-svg` 渲染蓝色主选框（`#2589ff`，线宽 `1.5 / zoom` 抵消画布缩放）、白色圆心蓝边控制柄（视觉半径 `4.5 / zoom`，点击热区 `9 / zoom`），以及**位于元素右上角外侧的「圆圈红叉（`.sel-delete`）」删除按钮**：
+- **圆圈红叉样式与定位（`WADrawGeom.getSelectionSpec` 统一求解）**：
+  - 实心红圆（`#e5484d`，悬停 `#dc2626`，白色细外描边，视觉半径 `9 / zoom`，点击热区 `11 / zoom`）配居中白色交叉 `×`；
+  - 框型对象定位在右上角顶点外侧偏移 `(+14 / zoom, -14 / zoom)`（旋转便签基于旋转后右上顶点外移），两点线型对象定位在包围盒右上角外侧偏移 `(+14 / zoom, -14 / zoom)`（若与某端点距离过近则沿右上方向额外外推，绝不与控制柄重叠）；
+  - 点击红叉按钮立即删除该选中对象并压入 `del` 事务，阻止触发平移或手柄拖拽。
 
 | 对象类型 | 选框形态 | 控制点配置 | 拖拽控制点行为 |
 | --- | --- | --- | --- |
@@ -310,48 +318,44 @@
 ### 5.5 选中态快捷交互与同步刷新
 
 - **方向键微调**：选中态（非编辑便签）按 `↑ ↓ ← →` 平移 `1px`，按 `Shift + 方向键` 平移 `10px`，压入带 `mergeKey: 'nudge:' + id` 的 `update` 事务（400ms 内同对象连续微调自动合并为 1 条撤销步）。
-- **删除**：按 `Delete` / `Backspace`（非编辑便签）或点击二级条删除按钮，删除选中对象并清除选中态。
-- **退出层次（`Esc`）**：编辑便签或 `#step-num-input` 中 → 退出本次编辑；`regionShotArm === true` → 取消框选截图并移除 `region-shot-armed` 复原光标；存在选中对象 → 首次 `Esc` 清除选中态（保留涂鸦模式）；无选中对象 → 正常发送 `exit-draw` 退出涂鸦模式。（注：普通绘图工具画完图形后**不自动选中**，保持单次 `Esc` 即可退出涂鸦的原有直觉与测试兼容。）
+- **删除**：点击选中元素右上角「圆圈红叉」或按 `Delete` / `Backspace`（非编辑便签），删除选中对象并清除选中态。
+- **退出层次（`Esc`）**：编辑便签或 `#step-num-input` 中 → 退出本次编辑；打开了清空确认气泡（`#clear-confirm`）→ 关闭确认气泡；`regionShotArm === true` → 取消框选截图并移除 `region-shot-armed` 复原光标；存在选中对象 → 首次 `Esc` 清除选中态（保留涂鸦模式）；无选中对象 → 正常发送 `exit-draw` 退出涂鸦模式。（注：普通绘图工具画完图形后**不自动选中**，保持单次 `Esc` 即可退出涂鸦的原有直觉与测试兼容。）
 - **选框与按钮联动刷新**：凡触发 Undo、Redo、白板扩纸（`shiftAllItems`）、白板/贴图缩放（`onZoomChanged`）、窗口 `applyRegions`、`wheelMode === 'zoom'` 单对象滚轮缩放、便签悬停滚轮改字号或对象被删除时，必须同步调用 `selectionLayer.refresh()`（若选中对象已不存在则自动清除）与 `syncHistoryButtons()`。
 
 ---
 
 ## 6. 工具栏布局与响应式宽度预算
 
-### 6.1 布局结构：「主胶囊条 `#toolbar` + 二级属性条 `#sub-toolbar`」
+### 6.1 布局结构：「全工具主胶囊 `#toolbar` + 按需上下文副栏 `#sub-toolbar`」
 
-严格满足 `test/e2e-responsive-toolbar.js` 对 `900px / 600px / 420px / 320px` 四档宽度的硬断言，并避免真实中间宽度（如 `520~579px`）发生溢出：
+将全部绘图工具整合至主条并将 `#colors`/`#eyedropper` 迁入按需副栏后，主条大幅瘦身且四档响应式余量充裕：
 
-1. **主胶囊条 `#toolbar`（顶部 `top: 10px` 居中，高 `42px`）**：
-   - 新增 **2 个高频入口**：
-     - `select`（选择工具，位于 `#wheel-mode` 之后、`pen` 之前，线性指针 SVG 图标，`title="选择与编辑 (V)"`）；
-     - `redo`（重做按钮，位于 `#undo` 右侧，线性向右弯箭头 SVG 图标，`title="重做 (Ctrl+Y / Ctrl+Shift+Z)"`）。
-   - **禁用态样式红线（兼容 `test/e2e-toolbaranim.js`）**：`#undo`、`#redo` 等按钮在禁用态（`:disabled`）仅设置 `opacity: .36; cursor: default;` 并将悬浮/按压动效限定在 `:not(:disabled):hover` / `:not(:disabled):active`，**严禁对 `:disabled` 按钮设置 `pointer-events: none`**（防止 `test/e2e-toolbaranim.js` 在空画布时对 `#undo` 执行 `document.elementFromPoint` 穿透失败）。
-   - **分档阈值与像素核算**：`applyToolbarTier()` 使用 **`860 / 595 / 355`** 断点（`width >= 860 ? 'wide' : width >= 595 ? 'medium' : width >= 355 ? 'narrow' : 'tiny'`），并在 `init` 更新完 `surfaceKind` 后主动补调一次 `applyToolbarTier()`（确保 `< 355px` 独立贴图首载即正确收拢 `#wheel-mode`），严格满足测试点 `900=wide`、`600=medium`、`420=narrow`、`320=tiny` 且全宽零溢出：
+1. **主胶囊条 `#toolbar`（顶部 `top: 10px` 居中）**：
+   - 工具区容纳完整工具：`select`（`V`）、`pen`（`1`）、`arrow`（`2`）、**形状合并槽位**（保留 `data-tool="rect"` 兼容旧测试与点击切回当前形状，鼠标悬停展开 `#shape-popover` 浮层快速切换 `矩形 (3)` / `椭圆 (O)` / `直线 (L)`，切换后主槽位图标同步显示当前形状并亮起 `.active` 承接 `#tool-ink` 滑动胶囊）、`hl`（`4`）、`note`（`5`）、`step`（序号气泡 `N`）、`eraser`（`6`）、`ruler`（`7`）、`loupe`（`8`）。
+   - 动作区容纳：`shot`、`undo`、`redo`、`clear`（点击非空画布在按钮正下方弹出非阻塞二次确认气泡 `#clear-confirm`，含「取消」与红色「确认清空」）、`more-toggle`、`done`、`board-close`。
+   - **禁用态样式红线（兼容 `test/e2e-toolbaranim.js`）**：`#undo`、`#redo` 等按钮在禁用态（`:disabled`）仅设置 `opacity: .36; cursor: default;` 并将悬浮/按压动效限定在 `:not(:disabled):hover` / `:not(:disabled):active`，**严禁对 `:disabled` 按钮设置 `pointer-events: none`**。
+   - **分档阈值与像素核算**：`applyToolbarTier()` 使用 **`720 / 520 / 340`** 断点（`width >= 720 ? 'wide' : width >= 520 ? 'medium' : width >= 340 ? 'narrow' : 'tiny'`），并在 `init` 更新完 `surfaceKind` 后主动补调一次 `applyToolbarTier()`：
 
-| 档位 | 视口宽度 | 主条可见项 | 按钮/色块规格 | 实算最大主条宽（`window` / 含 `×` 白板） | `e2e-responsive-toolbar.js` 校验 |
+| 档位 | 视口宽度 | 主条可见项 | 按钮规格 | 实算最大主条宽（`window` / 含 `×` 白板） | `e2e-responsive-toolbar.js` 校验 |
 | --- | --- | --- | --- | :---: | --- |
-| `wide` | `≥ 860px` | 全部主条项（含 `appName`、`select`、原 8 工具、`colors`、`eyedropper`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `28px`，`gap: 2px`，色块 `16px`，`#app-name` `max-width: 96px` | `~703~801px`（含吸管 8 色 `≤ 822px < 860px`） / `~733px`（含 8 色 `≤ 754px`） | 900px `fits = true`，`appNameVisible = true`，`!moreVisible` |
-| `medium` | `595 ~ 859px` | 隐藏 `appName`，保留 `select` + 原 8 工具 + `colors` + `eyedropper` + `shot` + `undo` + `redo` + `clear` + `done` | 按钮 `24px`（`svg.ic` `15px`），色块 `13px`，`#colors` gap `2px`，`#done` padding `0 7px`、`font-size: 12.5px` | `~547px` / `~572px`（含吸管 8 色 `~587px < 595px`） | 600px `fits = true`，`!appNameVisible` |
-| `narrow` | `355 ~ 594px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect,hl,note,eraser`) + `undo` + `more-toggle` + `done`（`redo`、`ruler`、`loupe`、`colors`、`eyedropper`、`shot`、`clear` 收进 `#more-panel`） | 按钮 `25px` | `~314px` / `~340px`（`< 355px`） | 420px `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
-| `tiny` | `< 355px` | 同 `narrow`（独立白板/贴图在 `tiny` 档顺手将 `wheel-mode` 收入 `#more-panel` 给 `#board-close` 腾出空间） | 按钮 `24px`（`svg.ic` `15px`），`done` padding `0 6px`、`font-size: 12px` | `~294px` / `~294px`（`< 320px`） | 320px `fits = true`，`coreVisible & undo & done` 全绿 |
+| `wide` | `≥ 720px` | 全部主条工具（含 `appName`、`select`、形状合并、`step`、`ruler`、`loupe`、`shot`、`undo`、`redo`、`clear`、`done`） | 按钮 `28px`，`gap: 2px`，`#app-name` `max-width: 96px` | `~540~634px` / `~570px` | 900px `fits = true`，`appNameVisible = true`，`!moreVisible` |
+| `medium` | `520 ~ 719px` | 隐藏 `appName`，保留全部工具与动作按钮 | 按钮 `26px`，`gap: 1px` | `~478px` / `~505px`（`< 520px`） | 600px `fits = true`，`!appNameVisible` |
+| `narrow` | `340 ~ 519px` | `wheel-mode` + `select` + 6 核心工具(`pen,arrow,rect(形状),hl,note,eraser`) + `undo` + `more-toggle` + `done`（`step`、`ruler`、`loupe`、`shot`、`redo`、`clear` 收进 `#more-panel`） | 按钮 `25px` | `~310px` / `~336px`（`< 340px`） | 420px `fits = true`，`moreVisible = true`，`coreVisible & undo & done` 全绿 |
+| `tiny` | `< 340px` | 同 `narrow`（独立白板/贴图在 `tiny` 档将 `wheel-mode` 收入 `#more-panel` 给 `#board-close` 腾出空间） | 按钮 `24px`，`done` padding `0 6px`、`font-size: 12px` | `~292px` / `~292px`（`< 320px`） | 320px `fits = true`，`coreVisible & undo & done` 全绿 |
 
-2. **二级属性条 `#sub-toolbar`（位于主条下方 `top: 58px` 居中，独立胶囊，不计入 `#toolbar` 宽度）**：
-   - 采用与 `#toolbar` 一致的暗色液态玻璃质感（高 `32px`，圆角胶囊，`z-index: 17`；`#more-panel` 位于 `top: 58px; z-index: 20` 打开时平滑盖在 `#sub-toolbar` 之上不互挡；`#ink-badge` 移至 `top: 96px` 避让）。
-   - **重要显示与穿透边界**：`#sub-toolbar` **不加 `.hoverable` 类**（避免在 `window` 模式 `view` 态触发穿透检测）；仅在 `body.draw` 显示，`body.view` 强制 `opacity: 0; visibility: hidden; pointer-events: none`；`body.shooting` 截图时强制 `visibility: hidden !important`。
-   - **宿主事件排除清单同步**：`overlay/board-shell.js` 的 `surfaceEl` `mousedown`/`dblclick` 排除列表以及 `overlay/overlay.js` 的 `wheelMode === 'zoom'` 排除列表**必须**加入 `#sub-toolbar`。
-   - **固定分区（自左向右）**：
-     1. **扩展图形快切组**：`直线 (L)`（`data-tool="line"`）、`椭圆 (O)`（`data-tool="ellipse"`）、`序号气泡 ① (N)`（`data-tool="step"`），绑定 `selectTool(...)` 事件；
-     2. 分隔线；
-     3. **线条粗细 4 档**：4 枚大小递增圆点按钮（`data-width="s|m|l|xl"`）；
-     4. 分隔线；
-     5. **风格切换分段胶囊**：`规整` / `手绘`（`data-style="clean|sketch"`）；
-     6. **橡皮模式动态区（`#eraser-actions`，仅当 `tool === 'eraser'` 时显示）**：`对象` / `精确` 分段切换胶囊（`data-eraser-mode="object|precision"`），选中橡皮擦时可一键切换；
-     7. **选中上下文动态区（`#sel-actions`，仅当 `selectedId !== null` 时显示）**：
-        - 若选中对象为 `step`：显示编号步进与输入控件 `−` / `<input id="step-num-input" type="text" inputmode="numeric" maxlength="3" />` / `+`；
-        - 选中任意对象：显示 `删除 (Del)` 图标按钮。
-   - **`placeInk()` 越界修复**：`placeInk()` 显式检查 `const inToolbar = !!(btn && btn.closest('#toolbar'));`，当激活工具在 `#sub-toolbar` 或 `#more-panel` 时隐藏主条 `#tool-ink`（`opacity = '0'`），由二级条按钮自身 `.active` 高亮呈现；同时 `#more-toggle.active` 仅针对 `btn.closest('#more-panel')` 生效。
-   - **窄窗适应**：`max-width: calc(100vw - 12px); flex-wrap: wrap;` —— 在 `320px` 极窄贴图上优雅折行居中不溢出。
+2. **按需上下文副栏 `#sub-toolbar`（位于主条下方 `top: 58px` 居中，独立胶囊）**：
+   - **按需显隐规则**（`body.draw` 下仅当副栏包含至少 1 个可见属性分区时才添加 `.visible` 显示；否则自动收起保持画布清爽）：
+     - `pen` / `hl` / `step`：显示「粗细/大小 4 档」+「颜色色板 `#colors` & 吸管 `#eyedropper`」；
+     - `arrow` / `rect` / `ellipse` / `line` / `note`：显示「粗细/字号 4 档」+「颜色 & 吸管」+「规整/手绘风格」；
+     - `eraser`：仅显示「对象 / 精确」橡皮模式切换；
+     - `ruler`：仅显示「颜色 & 吸管」；
+     - `loupe`：**隐藏副栏**；
+     - `select`：**未选中对象时隐藏副栏**；选中对象后仅显示该对象支持的属性分区（选中 `stamp`/`loupe` 隐藏副栏；选中 `step` 额外显示序号微调 `−` / `#step-num-input` / `+`）。
+   - **重要显示与穿透边界**：`#sub-toolbar`、`#shape-popover`、`#clear-confirm` 均**不加 `.hoverable` 类**；`body.view` 强制隐藏且 `pointer-events: none`；`body.shooting` 截图时全部强制 `visibility: hidden !important`。
+   - **宿主事件排除清单同步**：`overlay/board-shell.js` 的 `surfaceEl` `mousedown`/`dblclick` 排除列表以及 `overlay/overlay.js` 的 `wheelMode === 'zoom'` 排除列表**必须**包含 `#sub-toolbar`、`#shape-popover`、`#clear-confirm`。
+   - **窄窗适应**：`max-width: calc(100vw - 12px); flex-wrap: wrap;` —— 在 `320px` 极窄贴图上自然折行居中不溢出。
+   - **形状悬停菜单 `#shape-popover`**：鼠标悬停主栏形状按钮（`[data-tool="rect"]`）时在按钮正下方展开（含 150ms 移出宽限防鼠标跨缝隙闪烁关闭），提供 `矩形 (3)`、`椭圆 (O)`、`直线 (L)` 三枚选项；点击选项立即切换工具、更新主槽位图标与提示并关闭浮层。
+   - **清空画布二次确认气泡 `#clear-confirm`**：点击非空画布的 `#clear` 按钮（无论在主条还是 `#more-panel` 中）时在按钮正下方（或视口顶部安全位置）浮出，含「取消」与红色「确认清空」两按钮；点击空白、按 `Esc`、切工具或退回 `view` 自动关闭。
 
 ### 6.2 快捷键映射与统一文本输入态防误触规则
 

@@ -325,8 +325,8 @@ app.whenReady().then(async () => {
       && !!exportedFileImg && !exportedFileImg.isEmpty() && exportedFileImg.getSize().width >= pin1.imageSize.width,
       JSON.stringify({ clip: exportedClip.getSize(), orig: pin1.imageSize, files: pinPngs }));
 
-    // 点击清空涂鸦按钮：涂鸦归 0，但图片贴图记录与底图资产必须完整保留！
-    await pjs('document.getElementById("clear").click(); true;');
+    // 点击清空涂鸦按钮并在防误触确认气泡点确认：涂鸦归 0，但图片贴图记录与底图资产必须完整保留！
+    await pjs('document.getElementById("clear").click(); document.getElementById("clear-confirm-ok").click(); true;');
     await sleep(500);
     const metaAfterClear = main.canvasStore.getCanvasMeta(pin1.id);
     check('图片贴图清空涂鸦后保留底图与索引记录（不误删整张贴图）',

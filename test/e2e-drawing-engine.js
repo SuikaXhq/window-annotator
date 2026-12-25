@@ -69,11 +69,16 @@ app.whenReady().then(async () => {
     const wc = b1.win.webContents;
     const js = (code) => wc.executeJavaScript(code);
 
-    // 1) 默认风格 clean + 二级条可见 + 初始 undo/redo 禁用
+    // 1) 默认风格 clean + 按需副栏（默认 pen 仅展示粗细+颜色）+ 全工具在主栏 + 初始 undo/redo 禁用
     const initState = await js(`(() => ({
       drawStyle,
       eraserMode,
-      subVisible: getComputedStyle(document.getElementById('sub-toolbar')).visibility === 'visible',
+      subVisible: document.getElementById('sub-toolbar').classList.contains('visible'),
+      widthsShown: document.getElementById('sub-widths').classList.contains('show'),
+      colorsShown: document.getElementById('sub-colors').classList.contains('show'),
+      styleShown: document.getElementById('sub-style-part').classList.contains('show'),
+      stepInMainOrMore: !!document.querySelector('#toolbar [data-tool="step"], #more-panel [data-tool="step"]'),
+      colorsInSub: !!document.querySelector('#sub-toolbar #colors'),
       undoDisabled: document.getElementById('undo').disabled,
       redoDisabled: document.getElementById('redo').disabled,
       stampsBeforeCanvas: (() => {
@@ -82,8 +87,40 @@ app.whenReady().then(async () => {
         return !!(s && c && (s.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING));
       })(),
     }))()`);
-    check('新装默认规整风格 clean、默认对象橡皮 object、二级属性条可见', initState.drawStyle === 'clean' && initState.eraserMode === 'object' && initState.subVisible, JSON.stringify(initState));
+    check('新装默认 clean/object、pen 仅按需显示粗细+颜色、step 已并入主栏、颜色迁入副栏',
+      initState.drawStyle === 'clean' && initState.eraserMode === 'object'
+      && initState.subVisible && initState.widthsShown && initState.colorsShown && !initState.styleShown
+      && initState.stepInMainOrMore && initState.colorsInSub, JSON.stringify(initState));
     check('初始 undo 与 redo 均处于禁用态，且 #stamps 图层位于 #canvas 之下', initState.undoDisabled && initState.redoDisabled && initState.stampsBeforeCanvas);
+
+    // 1b) 形状合并按钮悬停展开与副栏按需显隐验证（loupe/select 空选隐藏，eraser 仅显模式）
+    const uxCheck = await js(`(() => {
+      const shapeBtn = document.getElementById('shape-btn');
+      const pop = document.getElementById('shape-popover');
+      shapeBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      const popOpened = pop.classList.contains('open');
+      pop.querySelector('[data-shape-opt="ellipse"]').click();
+      const afterEll = { tool, shapeAttr: shapeBtn.dataset.shape, popClosed: !pop.classList.contains('open'), subVis: document.getElementById('sub-toolbar').classList.contains('visible'), styleVis: document.getElementById('sub-style-part').classList.contains('show') };
+
+      selectTool('loupe');
+      const loupeSubVis = document.getElementById('sub-toolbar').classList.contains('visible');
+      selectTool('select');
+      const selectEmptySubVis = document.getElementById('sub-toolbar').classList.contains('visible');
+      selectTool('eraser');
+      const eraserSub = {
+        subVis: document.getElementById('sub-toolbar').classList.contains('visible'),
+        eraserShown: document.getElementById('eraser-actions').classList.contains('show'),
+        colorsShown: document.getElementById('sub-colors').classList.contains('show'),
+        widthsShown: document.getElementById('sub-widths').classList.contains('show'),
+      };
+      selectTool('pen');
+      return { popOpened, afterEll, loupeSubVis, selectEmptySubVis, eraserSub };
+    })()`);
+    check('形状按钮悬停展开切换椭圆同步主图标，且副栏对 loupe/select空选隐藏、eraser 仅显橡皮模式',
+      uxCheck.popOpened && uxCheck.afterEll.tool === 'ellipse' && uxCheck.afterEll.shapeAttr === 'ellipse' && uxCheck.afterEll.popClosed && uxCheck.afterEll.subVis && uxCheck.afterEll.styleVis
+      && !uxCheck.loupeSubVis && !uxCheck.selectEmptySubVis
+      && uxCheck.eraserSub.subVis && uxCheck.eraserSub.eraserShown && !uxCheck.eraserSub.colorsShown && !uxCheck.eraserSub.widthsShown,
+      JSON.stringify(uxCheck));
 
     // 2) 绘制直线(L)、clean 箭头、clean 矩形、椭圆(O) 与自动递增序号气泡(N: 1->2->3)
     const drawRes = await js(`(() => {
@@ -190,9 +227,14 @@ app.whenReady().then(async () => {
       const editedRect = items.find((i) => i.id === rectId);
       const rectBecameSketch = !elCache.get(rectId).classList.contains('rect-clean');
 
-      // Delete 删除选中矩形
+      // 验证元素右上角出现「圆圈红叉」删除按钮，点击该红叉直接删除选中矩形
+      const delCircle = selSvg.querySelector('.sel-delete .sel-delete-bg');
+      const hasCornerDel = !!delCircle;
+      const delX = delCircle ? Number(delCircle.getAttribute('cx')) : 0;
+      const delY = delCircle ? Number(delCircle.getAttribute('cy')) : 0;
       const countBeforeDel = items.length;
-      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Delete', bubbles: true }));
+      selSvg.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: delX, clientY: delY, button: 0, buttons: 1 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: delX, clientY: delY, button: 0 }));
       const countAfterDel = items.length;
 
       // Ctrl+Z 撤销删除救回矩形 -> Ctrl+Y 重做删除 -> 再 Ctrl+Z 救回
@@ -213,6 +255,7 @@ app.whenReady().then(async () => {
         afterRectW,
         editedColor: editedRect && editedRect.color,
         rectBecameSketch,
+        hasCornerDel,
         countBeforeDel,
         countAfterDel,
         countAfterUndo,
@@ -221,27 +264,40 @@ app.whenReady().then(async () => {
     })()`);
     check('选择工具命中框内气泡不被空心框遮挡，Shift+方向键微调 10px 准确',
       selRes.tool === 'select' && selRes.hitInnerType === 'step' && selRes.nudgeDelta === 10, JSON.stringify(selRes));
-    check('选中空心框后拉控制柄扩宽 50px、原地改色改风格与 Delete/Undo/Redo 全部生效',
+    check('选中空心框后拉控制柄扩宽 50px、原地改色改风格，点击右上角圆圈红叉删除且 Undo/Redo 生效',
       selRes.hitRectType === 'rect' && selRes.afterRectW === selRes.origRectW + 50
-      && selRes.editedColor === 'green' && selRes.rectBecameSketch
+      && selRes.editedColor === 'green' && selRes.rectBecameSketch && selRes.hasCornerDel
       && selRes.countAfterDel === selRes.countBeforeDel - 1
       && selRes.countAfterUndo === selRes.countBeforeDel
       && selRes.countAfterRedo === selRes.countBeforeDel - 1, JSON.stringify(selRes));
 
-    // 5) 清空后 Ctrl+Z 一键救回 + Ctrl+Shift+Z 重做清空 + 再救回
+    // 5) 清空画布防误触二次确认 + 确认清空后 Ctrl+Z 一键救回 + Ctrl+Shift+Z 重做清空 + 再救回
     const clearUndo = await js(`(() => {
       const n0 = items.length;
-      document.getElementById('clear').click();
+      const clearBtn = document.getElementById('clear');
+      const confirmBox = document.getElementById('clear-confirm');
+      // 首次点击仅弹出确认气泡，绝不误清空
+      clearBtn.click();
+      const confirmOpened = confirmBox.classList.contains('open');
+      const stillIntactAfterFirstClick = items.length === n0;
+      // 点取消后关闭且保持原内容
+      document.getElementById('clear-confirm-cancel').click();
+      const closedAfterCancel = !confirmBox.classList.contains('open') && items.length === n0;
+      // 再次点击并点「确认清空」才真正清空
+      clearBtn.click();
+      document.getElementById('clear-confirm-ok').click();
       const nCleared = items.length;
+      const closedAfterOk = !confirmBox.classList.contains('open');
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
       const nRestored = items.length;
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Z', ctrlKey: true, shiftKey: true, bubbles: true }));
       const nRedoCleared = items.length;
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
-      return { n0, nCleared, nRestored, nRedoCleared, finalN: items.length };
+      return { n0, confirmOpened, stillIntactAfterFirstClick, closedAfterCancel, nCleared, closedAfterOk, nRestored, nRedoCleared, finalN: items.length };
     })()`);
-    check('清空本画布支持 Ctrl+Z 一键救回与 Ctrl+Shift+Z 重做',
-      clearUndo.n0 > 0 && clearUndo.nCleared === 0 && clearUndo.nRestored === clearUndo.n0
+    check('清空画布防误触确认（首次弹窗、取消保留、确认清空）且支持 Ctrl+Z 救回与 Ctrl+Shift+Z 重做',
+      clearUndo.n0 > 0 && clearUndo.confirmOpened && clearUndo.stillIntactAfterFirstClick && clearUndo.closedAfterCancel
+      && clearUndo.nCleared === 0 && clearUndo.closedAfterOk && clearUndo.nRestored === clearUndo.n0
       && clearUndo.nRedoCleared === 0 && clearUndo.finalN === clearUndo.n0, JSON.stringify(clearUndo));
 
     // 6) 双模式橡皮擦：切精确模式持久化 + 截断长 pen 为 2 段 + 单次 Ctrl+Z 完整复原 + Ctrl+Y 重做
@@ -290,6 +346,9 @@ app.whenReady().then(async () => {
     const pasteInfo = await js(`(() => {
       const st = items.find((it) => it.type === 'stamp');
       if (!st) return { found: false };
+      // 刚粘贴完自动处于 select 并选中 stamp：验证副栏自动隐藏（仅需右上角圆圈红叉）
+      const subHiddenOnStamp = !document.getElementById('sub-toolbar').classList.contains('visible');
+      const hasStampCornerDel = !!document.querySelector('#selection-svg .sel-delete');
       // 切到橡皮擦（object 与 precision）在 stamp 中心擦一遍，验证 stamp 绝对受保护不误删
       selectTool('eraser');
       const svg = document.getElementById('canvas');
@@ -303,6 +362,8 @@ app.whenReady().then(async () => {
         assetFile: st.assetFile,
         hasInlineDataUrl: 'dataURL' in st,
         domInStamps: !!document.querySelector('#stamps .stamp[data-id="' + st.id + '"] img'),
+        subHiddenOnStamp,
+        hasStampCornerDel,
         stillAliveAfterEraser: stillAlive,
       };
     })()`);
@@ -310,8 +371,9 @@ app.whenReady().then(async () => {
     const persistedItems = main.canvasStore.loadBoardItems(b1.id);
     const persistedStamp = persistedItems.find((it) => it.type === 'stamp');
     const diskAssetExists = !!(pasteInfo.assetFile && fs.existsSync(path.join(canvasDir, pasteInfo.assetFile)));
-    check('画布内 Ctrl+V 粘贴图片分片落盘 assets/item_*.png，JSON 轻量无 base64，且橡皮擦保护不误删',
+    check('画布内 Ctrl+V 粘贴图片分片落盘 assets/item_*.png，选中 stamp 自动收起副栏仅显红叉，橡皮擦保护不误删',
       pasteInfo.found && diskAssetExists && !pasteInfo.hasInlineDataUrl && pasteInfo.domInStamps
+      && pasteInfo.subHiddenOnStamp && pasteInfo.hasStampCornerDel
       && pasteInfo.stillAliveAfterEraser && !!persistedStamp && !('dataURL' in persistedStamp),
       JSON.stringify({ pasteInfo, diskAssetExists }));
 

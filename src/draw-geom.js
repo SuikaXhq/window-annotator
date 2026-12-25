@@ -780,10 +780,15 @@
       cy + (py - cy) * scale + dy,
     ];
 
-    // 两点线型：仅展示 2 个端点柄 + 细指引线
+    const z = Number.isFinite(opts.zoom) && opts.zoom > 0 ? opts.zoom : 1;
+    const delOff = 14 / z;
+
+    // 两点线型：仅展示 2 个端点柄 + 细指引线 + 右上角外侧圆圈红叉
     if (item.type === 'line' || item.type === 'arrow' || (item.type === 'hl' && item.from && item.to)) {
       const p1 = mapPt(item.from[0], item.from[1]);
       const p2 = mapPt(item.to[0], item.to[1]);
+      const topRightX = Math.max(p1[0], p2[0]);
+      const topRightY = Math.min(p1[1], p2[1]);
       return {
         kind: 'endpoints',
         line: [p1, p2],
@@ -791,6 +796,7 @@
           { id: 'start', x: p1[0], y: p1[1], cursor: 'pointer' },
           { id: 'end', x: p2[0], y: p2[1], cursor: 'pointer' },
         ],
+        deleteBtn: { x: topRightX + delOff, y: topRightY - delOff },
       };
     }
 
@@ -822,14 +828,21 @@
       handles = [...cornerHandles, ...edgeHandles];
     }
 
+    let deleteBtn = { x: bx + sw + delOff, y: by - delOff };
     if (rot) {
       const rad = (rot * Math.PI) / 180;
       const cos = Math.cos(rad), sin = Math.sin(rad);
       const rcx = bx + sw / 2, rcy = by + sh / 2;
+      const rotPt = (px, py) => {
+        const dx = px - rcx, dyh = py - rcy;
+        return [rcx + dx * cos - dyh * sin, rcy + dx * sin + dyh * cos];
+      };
       handles = handles.map((h) => {
-        const dx = h.x - rcx, dyh = h.y - rcy;
-        return { ...h, x: rcx + dx * cos - dyh * sin, y: rcy + dx * sin + dyh * cos };
+        const [rx, ry] = rotPt(h.x, h.y);
+        return { ...h, x: rx, y: ry };
       });
+      const [dx, dyBtn] = rotPt(bx + sw + delOff, by - delOff);
+      deleteBtn = { x: dx, y: dyBtn };
     }
 
     return {
@@ -838,6 +851,7 @@
       rot,
       center: [bx + sw / 2, by + sh / 2],
       handles,
+      deleteBtn,
     };
   }
 
