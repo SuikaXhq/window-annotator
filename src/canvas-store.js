@@ -38,10 +38,39 @@ function windowIdOf(storeKey) {
   return `win_${hash}`;
 }
 
-// 过滤掉临时放大镜快照（loupe 为会话级大截图，不落盘）。
+const ITEM_ASSET_RE = /^assets\/item_[a-zA-Z0-9_-]+\.png$/;
+
+function isValidItemAssetFile(rel) {
+  return typeof rel === 'string' && ITEM_ASSET_RE.test(rel);
+}
+
+// 过滤掉临时放大镜快照（loupe 为会话级大截图，不落盘），并剥离 stamp 上任何瞬态 dataURL。
 function filterPersistable(items) {
   if (!Array.isArray(items)) return [];
-  return items.filter((it) => it && it.type !== 'loupe');
+  const out = [];
+  for (const it of items) {
+    if (!it || it.type === 'loupe') continue;
+    if (it.type === 'stamp' && Object.prototype.hasOwnProperty.call(it, 'dataURL')) {
+      const copy = { ...it };
+      delete copy.dataURL;
+      out.push(copy);
+    } else {
+      out.push(it);
+    }
+  }
+  return out;
+}
+
+// 从任意 items 列表中提取所有合法的画布内粘贴图片相对路径集合。
+function extractItemAssetFiles(items) {
+  const refs = new Set();
+  if (!Array.isArray(items)) return refs;
+  for (const it of items) {
+    if (it && it.type === 'stamp' && isValidItemAssetFile(it.assetFile)) {
+      refs.add(it.assetFile);
+    }
+  }
+  return refs;
 }
 
 // 从便签文字中提取检索用摘要（最多 160 字）。
@@ -132,6 +161,65 @@ function createCanvasStore({ baseDir } = {}) {
     if (!id || !Buffer.isBuffer(pngBuffer) || pngBuffer.length === 0) return null;
     writeFileAtomic(assetFileOf(id), pngBuffer);
     return `assets/${id}.png`;
+  }
+
+  // 保存画布内 Ctrl+V 粘贴的局部图片贴片为独立分片文件（assets/item_*.png）。
+  function saveItemAsset(pngBuffer) {
+    if (!Buffer.isBuffer(pngBuffer) || pngBuffer.length === 0) return null;
+    const name = `item_${Date.now()}_${crypto.randomBytes(3).toString('hex')}.png`;
+    writeFileAtomic(path.join(assetsDir, name), pngBuffer);
+    return `assets/${name}`;
+  }
+
+  // 水合给定 items 中所有合法 stamp 贴片资产为 dataURL 映射（防路径穿越、缺失文件跳过）。
+  function loadItemAssets(items) {
+    const out = {};
+    const refs = extractItemAssetFiles(items);
+    for (const rel of refs) {
+      const abs = path.join(baseDir, rel);
+      try {
+        if (!fs.existsSync(abs)) continue;
+        const buf = fs.readFileSync(abs);
+        if (buf && buf.length > 0) {
+          out[rel] = 'data:image/png;base64,' + buf.toString('base64');
+        }
+      } catch { /* 读取单张失败跳过，由渲染层展示占位 */ }
+    }
+    return out;
+  }
+
+  // 安全清理无任何画布/窗口引用的孤立 item_*.png（绝不触碰 img_*.png 底图，空目录不抛错）。
+  function pruneOrphanItemAssets(extraReferencedFiles = []) {
+    if (!fs.existsSync(assetsDir)) return 0;
+    const refs = new Set();
+    if (extraReferencedFiles && typeof extraReferencedFiles[Symbol.iterator] === 'function') {
+      for (const rel of extraReferencedFiles) {
+        if (isValidItemAssetFile(rel)) refs.add(rel);
+      }
+    }
+    if (fs.existsSync(itemsDir)) {
+      try {
+        for (const f of fs.readdirSync(itemsDir)) {
+          if (!f.endsWith('.json')) continue;
+          try {
+            const parsed = JSON.parse(fs.readFileSync(path.join(itemsDir, f), 'utf8'));
+            for (const rel of extractItemAssetFiles(parsed)) refs.add(rel);
+          } catch { /* 单分片损坏跳过 */ }
+        }
+      } catch { /* 忽略目录读取错误 */ }
+    }
+    let removed = 0;
+    try {
+      for (const f of fs.readdirSync(assetsDir)) {
+        if (!/^item_[a-zA-Z0-9_-]+\.png$/.test(f)) continue;
+        const rel = `assets/${f}`;
+        if (!refs.has(rel)) {
+          unlinkSafe(path.join(assetsDir, f));
+          removed++;
+        }
+      }
+    } catch { /* 忽略 */ }
+    return removed;
   }
 
   // 校验磁盘资产文件真实存在后返回绝对路径，否则返回 null（防用户手动删图导致异常）。
@@ -359,6 +447,10 @@ function createCanvasStore({ baseDir } = {}) {
     loadBoardItems,
     saveBoard,
     saveImageAsset,
+    saveItemAsset,
+    loadItemAssets,
+    extractItemAssetFiles,
+    pruneOrphanItemAssets,
     getAssetPath,
     saveImagePin,
     saveBoardMeta,
@@ -378,5 +470,6 @@ module.exports = {
   generateBoardId,
   generateImageId,
   filterPersistable,
+  extractItemAssetFiles,
   extractTextPreview,
 };

@@ -62,6 +62,23 @@ function syncReader() {
   else scrollUia.stop();
 }
 
+function getDrawStyle() {
+  return settings.get('drawStyle', 'clean') === 'sketch' ? 'sketch' : 'clean';
+}
+
+function getEraserMode() {
+  return settings.get('eraserMode', 'object') === 'precision' ? 'precision' : 'object';
+}
+
+function broadcastToCanvases(channel, payload) {
+  for (const o of overlays.values()) {
+    if (o.win && !o.win.isDestroyed()) {
+      try { o.win.webContents.send(channel, payload); } catch { /* 忽略 */ }
+    }
+  }
+  pinManager.broadcast(channel, payload);
+}
+
 // 目标窗口标题变了(浏览器多半=切了标签页):换到新标题对应的那套标注,别让旧页的标注赖在新页上。
 // 当前这套已由自动存(按旧 key)持久化,这里只需切 key + 载入新 key 的标注 + 让浮层重载。
 function checkTitle(o) {
@@ -71,7 +88,16 @@ function checkTitle(o) {
   if (key === o.storeKey) return;
   o.storeKey = key;
   o.info = info;
-  o.win.webContents.send('init', { items: store.load(key), appName: info.exe.replace(/\.exe$/i, '') });
+  const loaded = typeof store.load === 'function' ? store.load(key) : [];
+  o.win.webContents.send('init', {
+    surfaceKind: 'window',
+    items: loaded,
+    itemAssets: canvasStore.loadItemAssets(loaded),
+    drawStyle: getDrawStyle(),
+    eraserMode: getEraserMode(),
+    appName: info.exe.replace(/\.exe$/i, ''),
+    annotateKey: fmtKey(trayKeys.annotateKey),
+  });
 }
 
 function createOverlay(targetHwnd, info) {
@@ -111,9 +137,13 @@ function createOverlay(targetHwnd, info) {
   syncReader(); // 第一个浮层出现,按需拉起读取器
 
   win.webContents.on('did-finish-load', () => {
+    const loaded = typeof store.load === 'function' ? store.load(o.storeKey) : [];
     win.webContents.send('init', {
       surfaceKind: 'window',
-      items: store.load(o.storeKey),
+      items: loaded,
+      itemAssets: canvasStore.loadItemAssets(loaded),
+      drawStyle: getDrawStyle(),
+      eraserMode: getEraserMode(),
       appName: info.exe.replace(/\.exe$/i, ''),
       annotateKey: fmtKey(trayKeys.annotateKey),
     });
@@ -314,12 +344,73 @@ function overlayOf(sender) {
 ipcMain.on('annotations-changed', (e, items) => {
   const o = overlayOf(e.sender);
   if (o) {
-    store.save(o.storeKey, items);
-    canvasStore.syncWindowMeta(o.storeKey, items);
+    const clean = canvasStore.filterPersistable(items);
+    if (typeof store.save === 'function') store.save(o.storeKey, clean);
+    canvasStore.syncWindowMeta(o.storeKey, clean);
     return;
   }
   const b = pinManager.findBySender(e.sender);
   if (b) pinManager.saveItems(b, items);
+});
+ipcMain.on('draw-style-changed', (_e, payload) => {
+  const style = payload && payload.style === 'sketch' ? 'sketch' : 'clean';
+  settings.set('drawStyle', style);
+  broadcastToCanvases('draw-style-updated', { style });
+});
+ipcMain.on('eraser-mode-changed', (_e, payload) => {
+  const mode = payload && payload.mode === 'precision' ? 'precision' : 'object';
+  settings.set('eraserMode', mode);
+  broadcastToCanvases('eraser-mode-updated', { mode });
+});
+ipcMain.on('canvas-paste-request', (e, payload) => {
+  const requestId = payload && payload.requestId;
+  if (!e.sender || e.sender.isDestroyed()) return;
+  const o = overlayOf(e.sender);
+  const b = o ? null : pinManager.findBySender(e.sender);
+  const hostWin = (o && o.win) || (b && b.win) || null;
+  let dpr = 1;
+  try {
+    if (hostWin && !hostWin.isDestroyed()) {
+      const disp = screen.getDisplayMatching(hostWin.getBounds());
+      if (disp && disp.scaleFactor > 0) dpr = disp.scaleFactor;
+    }
+  } catch { /* 保持 1 */ }
+
+  try {
+    const img = clipboard && typeof clipboard.readImage === 'function' ? clipboard.readImage() : null;
+    if (img && typeof img.isEmpty === 'function' && !img.isEmpty()) {
+      const sz = img.getSize();
+      const pngBuf = img.toPNG();
+      if (sz && sz.width > 0 && sz.height > 0 && pngBuf && pngBuf.length > 0) {
+        const assetFile = canvasStore.saveItemAsset(pngBuf);
+        if (assetFile) {
+          e.sender.send('canvas-paste-result', {
+            requestId,
+            kind: 'image',
+            assetFile,
+            dataURL: 'data:image/png;base64,' + pngBuf.toString('base64'),
+            natW: sz.width,
+            natH: sz.height,
+            logicalW: Math.max(16, Math.round(sz.width / dpr)),
+            logicalH: Math.max(16, Math.round(sz.height / dpr)),
+          });
+          return;
+        }
+      }
+    }
+  } catch { /* 图片读取失败回退到文本检查 */ }
+
+  try {
+    const rawText = clipboard && typeof clipboard.readText === 'function' ? String(clipboard.readText() || '') : '';
+    const trimmed = rawText.replace(/\r\n/g, '\n').trim();
+    if (trimmed) {
+      const text = trimmed.length > 2000 ? (trimmed.slice(0, 2000) + '…') : trimmed;
+      e.sender.send('canvas-paste-result', { requestId, kind: 'text', text });
+      return;
+    }
+  } catch { /* 忽略 */ }
+
+  e.sender.send('canvas-paste-result', { requestId, kind: 'empty' });
 });
 ipcMain.on('exit-draw', (e) => {
   const o = overlayOf(e.sender);
@@ -620,6 +711,8 @@ const pinManager = createPinManager({
     refreshTrayState();
   },
   isGlobalHidden: () => annotationsHidden,
+  getDrawStyle,
+  getEraserMode,
 });
 
 // 收集区域截图窗口吸附过滤句柄：排除预热常驻托盘菜单窗与窗口标注浮层，放行可见非穿透白板/贴图
@@ -951,6 +1044,18 @@ if (!process.env.WA_TEST && !app.requestSingleInstanceLock()) {
     notify({ title: `Window Annotator ${APP_VERSION} 正在后台运行`, body }).show();
     if (!process.env.WA_TEST) {
       pinManager.restorePinnedCanvases();
+      setTimeout(() => {
+        try {
+          const extraRefs = pinManager.getReferencedItemAssets();
+          if (typeof store.loadAll === 'function') {
+            const allWin = store.loadAll();
+            for (const list of Object.values(allWin || {})) {
+              for (const rel of canvasStore.extractItemAssetFiles(list)) extraRefs.add(rel);
+            }
+          }
+          canvasStore.pruneOrphanItemAssets(extraRefs);
+        } catch { /* 忽略启动异步清理异常 */ }
+      }, 1500).unref();
       setTimeout(() => checkUpdates(false), 15000).unref();
       setInterval(() => checkUpdates(false), 12 * 60 * 60 * 1000).unref();
     }

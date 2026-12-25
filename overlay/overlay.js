@@ -1,92 +1,164 @@
-// 标注画布:手绘风渲染 + 工具交互。坐标全部相对窗口左上角,覆盖层跟着窗口走,标注自然跟着走。
+// 标注画布:手绘与规整双风格渲染 + 对象选择编辑 + 双模式橡皮擦 + Undo/Redo + 画布内粘贴。
+// 坐标全部相对画布左上角,窗口模式下覆盖层跟着窗口走、多区滚动独立缓动;白板/贴图模式下按 zoom 等比缩放。
 'use strict';
 const { ipcRenderer } = require('electron');
 const geo = require('../src/regions'); // 多区跟随:落笔点归哪块区、几何判定(纯逻辑,与主进程共用同一套)
+
+const drawGeom = window.WADrawGeom;
+const history = window.WADrawHistory.createHistory({ maxSteps: 100 });
 
 const COLORS = {
   neutral: '#3d3d40', red: '#e5484d', amber: '#ee9d2b',
   green: '#2f9e63', blue: '#0e8fd8', purple: '#8e4ec6', white: '#ffffff',
 };
-// 工具顺序(数字键、滚轮"切工具"模式都按这个序)
+// 数字键 1-8 固定工具顺序（严禁变更，确保 browser-itemzoom 与肌肉记忆零回归）
 const TOOLS = ['pen', 'arrow', 'rect', 'hl', 'note', 'eraser', 'ruler', 'loupe'];
+// 滚轮切工具循环顺序（覆盖全部绘图工具）
+const WHEEL_TOOLS = ['select', 'pen', 'line', 'arrow', 'rect', 'ellipse', 'hl', 'note', 'step', 'eraser', 'ruler', 'loupe'];
+const SVG_NS = 'http://www.w3.org/2000/svg';
 
+const boardStage = document.getElementById('board-stage');
+const stampsLayer = document.getElementById('stamps');
 const svg = document.getElementById('canvas');
 const scrollG = document.getElementById('scroll-g');
 const inkLayer = document.getElementById('ink-layer');
 const hlLayer = document.getElementById('hl-layer');
 const notesLayer = document.getElementById('notes');
+const selectionSvg = document.getElementById('selection-svg');
 const toolbar = document.getElementById('toolbar');
+const subToolbar = document.getElementById('sub-toolbar');
 const toolInk = document.getElementById('tool-ink');
 const bindBadge = document.getElementById('bind-badge');
 const moreToggle = document.getElementById('more-toggle');
 const morePanel = document.getElementById('more-panel');
+const undoBtn = document.getElementById('undo');
+const redoBtn = document.getElementById('redo');
+const selActionsEl = document.getElementById('sel-actions');
+const stepNumCtrlEl = document.getElementById('step-num-ctrl');
+const stepNumInput = document.getElementById('step-num-input');
+const stepNumDecBtn = document.getElementById('step-num-dec');
+const stepNumIncBtn = document.getElementById('step-num-inc');
+const selDeleteBtn = document.getElementById('sel-delete');
 
-let mode = 'view';        // view | draw
+let mode = 'view';          // view | draw
 let surfaceKind = 'window'; // 'window'（透明窗口标注）| 'board'（独立纯白悬浮白板）| 'image'（独立悬浮图片贴图）
 let boardZoom = 1;          // 仅 board / image 模式使用：当前视图缩放倍率
 let boardShell = null;      // 仅 board / image 模式激活：独立画布外壳控制器
-let tool = 'pen';         // pen | arrow | rect | hl | note | eraser
+let tool = 'pen';           // select | pen | line | arrow | rect | ellipse | hl | note | step | eraser | ruler | loupe
 let color = 'red';
-let items = [];           // 标注对象:坐标=画下那刻的窗口本地坐标;roff0=落笔所在滚动区当时的位移(跟随基准)
-let undoStack = [];
+let drawStyle = 'clean';    // 全局新建绘图风格：'clean'（默认规整）| 'sketch'（手绘）
+let widthPreset = 'm';      // 粗细 4 档：'s' | 'm' | 'l' | 'xl'
+let eraserMode = 'object';  // 橡皮擦模式：'object'（默认对象整删）| 'precision'（精确局部截断）
+let items = [];             // 标注对象数组
 let nextId = 1;
+let selectedId = null;      // 当前选中对象 id（替代旧悬空对象引用 activeNote）
+let editingNote = false;    // 是否正在便签内联文字编辑中
+let regionShotArm = false;  // 右键 📷 触发的框选区域截图待命状态
+let drawing = null;         // 进行中的笔画 / 橡皮手势 / 框选
+let eraserGesture = null;   // 橡皮擦单手势快照（mousedown -> mouseup 打包为 1 条原子 replace 事务）
+
+const stampAssetMap = new Map(); // assetFile -> dataURL（内存水合表，不进持久化 JSON）
+let initSeq = 0;            // 每次 init 递增，拦截跨标签页过时异步响应
+let pasteSeq = 0;
+let pendingPasteReq = null; // { requestId, initSeq, pointer, canvasSize }
+let lastPointerCanvas = null; // 最近一次画布内鼠标逻辑坐标
+let lastPasteAnchorKey = '';
+let lastPasteCount = 0;
 
 const isPinSurface = () => surfaceKind === 'board' || surfaceKind === 'image';
-// 屏幕视口坐标 -> 逻辑画布坐标（窗口标注恒等；独立画布模式除以当前 zoom）。
 const toCanvasPt = (x, y) => (isPinSurface() ? [x / boardZoom, y / boardZoom] : [x, y]);
 const scaleFactorForInput = () => (isPinSurface() ? boardZoom : 1);
+const isDomItem = (it) => !!(it && (it.type === 'note' || it.type === 'loupe' || it.type === 'stamp'));
+const clone = (v) => JSON.parse(JSON.stringify(v));
 
-// 多区跟随:主进程每帧发来当前所有可滚动区 [{key, rect{x,y,w,h}, off}](浮层本地 DIP)。
-// 每条标注按"落笔点落在哪块区"归属,渲染时按那块区(缓动后)的位移整体上移;不在任何区就钉在窗口上。
+function isTextInputActive() {
+  const el = document.activeElement;
+  return !!(el && (el.isContentEditable || el.tagName === 'INPUT' || el.tagName === 'TEXTAREA'));
+}
+
+function getLogicalCanvasSize() {
+  if (isPinSurface() && boardShell && typeof boardShell.getCanvasSize === 'function') {
+    const s = boardShell.getCanvasSize();
+    if (s && s.width > 0 && s.height > 0) return s;
+  }
+  return { width: Math.max(1, window.innerWidth), height: Math.max(1, window.innerHeight) };
+}
+
+// 增量维护受控 body 类（严禁覆写 document.body.className，保护 board-dragging/board-space-drag/shooting）
+function syncBodyClasses() {
+  const cl = document.body.classList;
+  cl.toggle('view', mode === 'view');
+  cl.toggle('draw', mode === 'draw');
+  cl.toggle('has-items', items.length > 0);
+  cl.toggle('tool-select', tool === 'select');
+  cl.toggle('tool-note', tool === 'note');
+  cl.toggle('tool-eraser', tool === 'eraser');
+  cl.toggle('editing-note', editingNote);
+  cl.toggle('region-shot-armed', regionShotArm);
+}
+
+/* ---------- 多区滚动跟随 ---------- */
+
 let liveRegions = [];
-const easedOff = new Map(); // key -> 缓动后的位移,每帧向目标 off 逼近,把 45ms 一跳抹顺
+const easedOff = new Map();
 let regionRAF = null;
-const elCache = new Map();   // item.id -> 渲染出的元素(缓存,免每帧 querySelector;绝不挂到 items 上,否则 IPC/存档序列化会炸)
-const bboxCache = new Map(); // item.id -> 包围盒(缓存,免每帧 getBBox 触发重排)
-const cy = (clientY) => clientY; // 坐标存窗口本地(不再叠加滚动),跟随交给每条标注各自的区位移
+const elCache = new Map();   // item.id -> 渲染出的 DOM/SVG 元素
+const bboxCache = new Map(); // item.id -> 逻辑包围盒缓存
+const cy = (clientY) => clientY;
 
-// 一条标注的锚点(窗口本地):笔迹取首点,箭头/方框/荧光取起点,便签取左上角
 function anchorOf(it) {
-  if (it.type === 'note' || it.type === 'loupe') return [it.x, it.y];
+  if (!it) return [0, 0];
+  if (it.type === 'note' || it.type === 'loupe' || it.type === 'stamp' || it.type === 'step') return [it.x, it.y];
   if (it.from) return it.from;
   if (it.points && it.points.length) return it.points[0];
   return [0, 0];
 }
-// (x,y) 落在哪块区的当前位移(落笔基准);不在任何区返回 null
 function roffAt(x, y) {
   const key = geo.pickRegion(liveRegions, x, y);
   const r = key && liveRegions.find((rr) => rr.key === key);
   return r ? r.off : null;
 }
-// 这条标注归属哪块区:有绑定基准(roff0 是数)且落笔点落在某区。没有则 null(钉窗口)。
 function regionFor(it) {
   if (typeof it.roff0 !== 'number') return null;
   const a = anchorOf(it);
   const key = geo.pickRegion(liveRegions, a[0], a[1]);
   return key ? liveRegions.find((r) => r.key === key) : null;
 }
-// 该整体上移多少(DIP):所在区缓动位移 - 落笔基准;没区=0(钉窗口)
 function dyOf(it, reg) {
   reg = reg || regionFor(it);
   if (!reg) return 0;
   const eased = easedOff.has(reg.key) ? easedOff.get(reg.key) : reg.off;
   return -(eased - it.roff0);
 }
-// 这条标注在它自己坐标系里的包围盒(算一次缓存;跟随时它不变,不必每帧 getBBox 触发重排)
 function bboxOf(it) {
-  if (bboxCache.has(it.id)) return bboxCache.get(it.id);
-  const el = elCache.get(it.id); if (!el) return null;
-  let b;
-  if (it.type === 'note' || it.type === 'loupe') b = { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight };
-  else {
-    // 标尺按测量框取中心,避免下方读数的宽高改变缩放中心。
-    try { const g = (it.type === 'ruler' ? el.querySelector('rect') : el).getBBox(); b = { x: g.x, y: g.y, w: g.width, h: g.height }; } catch { b = null; }
+  if (!it) return null;
+  if (it.type === 'stamp') {
+    return { x: it.x, y: it.y, w: it.w, h: it.h };
   }
-  if (!b || (b.w === 0 && b.h === 0)) return null; // 还没排版好,先别缓存,下帧再试
+  if (it.type === 'step') {
+    const r = Number.isFinite(it.radius) ? it.radius : 14;
+    return { x: it.x - r, y: it.y - r, w: r * 2, h: r * 2 };
+  }
+  if (bboxCache.has(it.id)) return bboxCache.get(it.id);
+  const el = elCache.get(it.id);
+  if (!el) return null;
+  let b;
+  if (it.type === 'note' || it.type === 'loupe') {
+    b = { x: el.offsetLeft, y: el.offsetTop, w: el.offsetWidth, h: el.offsetHeight };
+  } else {
+    try {
+      const g = (it.type === 'ruler' ? el.querySelector('rect') : el).getBBox();
+      b = { x: g.x, y: g.y, w: g.width, h: g.height };
+    } catch { b = null; }
+  }
+  if (!b || (b.w === 0 && b.h === 0)) return null;
   bboxCache.set(it.id, b);
   return b;
 }
-// 这条标注(按当前 dy 平移后)是不是整个滚出了它所在区的范围 —— 是就该藏起来,别飘到区外
+function isItemVisible(it) {
+  const el = elCache.get(it.id);
+  return !!(el && el.style.visibility !== 'hidden');
+}
 function outsideRegion(it, dy, reg) {
   const b = bboxOf(it);
   if (!b) return false;
@@ -96,9 +168,6 @@ function outsideRegion(it, dy, reg) {
   const h = scale * (Math.abs(Math.sin(rad)) * b.w + Math.abs(Math.cos(rad)) * b.h);
   return geo.outside(b.x + (b.w - w) / 2, b.y + dy + (b.h - h) / 2, w, h, reg.rect);
 }
-// 延迟绑定:画笔模式下浮层在前台、读不到目标滚动区,落笔当下没法定基准。回到查看、区读到了,就把还没
-// 绑定的标注按落笔点归到所在区,基准取该区当前位移(此刻目标滚动位置≈落笔时,不会错位)。也让存档重载后按
-// 几何自动重绑,不依赖易变的区 key。
 function bindPending() {
   for (const it of items) {
     if (typeof it.roff0 === 'number') continue;
@@ -109,37 +178,35 @@ function bindPending() {
     if (r) it.roff0 = r.off;
   }
 }
-// 缩放属于单条标注,中心取它自己的包围盒;窗口坐标与鼠标坐标始终保持 1:1。
 function applyItemTransform(it, dy = dyOf(it)) {
   const el = elCache.get(it.id);
   if (!el) return;
   const scale = Number.isFinite(it.scale) ? Math.max(0.4, Math.min(2.6, it.scale)) : 1;
   if (it.type === 'ruler') updateRulerLabel(el, it);
-  if (it.type === 'note' || it.type === 'loupe') {
+  if (isDomItem(it)) {
+    const rot = it.type === 'note' ? (it.rot || 0) : 0;
     el.style.transformOrigin = 'center center';
-    el.style.transform = `translateY(${dy}px) rotate(${it.rot || 0}deg) scale(${scale})`;
+    el.style.transform = `translateY(${dy}px) rotate(${rot}deg) scale(${scale})`;
   } else {
     if (scale === 1) { el.setAttribute('transform', `translate(0 ${dy})`); return; }
     const b = bboxOf(it);
-    const cx = b ? b.x + b.w / 2 : 0, cy = b ? b.y + b.h / 2 : 0;
-    el.setAttribute('transform', `translate(0 ${dy}) translate(${cx} ${cy}) scale(${scale}) translate(${-cx} ${-cy})`);
+    const cx = b ? b.x + b.w / 2 : 0;
+    const cyB = b ? b.y + b.h / 2 : 0;
+    el.setAttribute('transform', `translate(0 ${dy}) translate(${cx} ${cyB}) scale(${scale}) translate(${-cx} ${-cyB})`);
   }
 }
-// 每条标注的滚动位移与自身缩放组合,不再变换整张画布。
 function applyRegions() {
   bindPending();
   for (const it of items) {
-    const el = elCache.get(it.id); // 缓存的元素引用,不再每帧 querySelector
+    const el = elCache.get(it.id);
     if (!el) continue;
     const reg = regionFor(it);
     const dy = dyOf(it, reg);
     applyItemTransform(it, dy);
-    // 裁剪:标注跟随其区滚出该区范围就隐藏(否则会"越级"飘到浏览器标签栏等区外)。
-    // 用 visibility 不用 display:none —— 后者会让包围盒归零,下一帧误判"在区内"又闪回来。
     el.style.visibility = (reg && outsideRegion(it, dy, reg)) ? 'hidden' : '';
   }
+  if (selectionLayer) selectionLayer.refresh();
 }
-// 每帧把每块区的 easedOff 向目标 off 逼近(0.35),把 45ms 一跳抹顺;都到位就停
 function easeRegions() {
   let moving = false;
   for (const r of liveRegions) {
@@ -151,114 +218,145 @@ function easeRegions() {
   applyRegions();
   regionRAF = moving ? requestAnimationFrame(easeRegions) : null;
 }
-// 立即吸附(进画笔模式/初始化,免坐标错位)
 function snapRegions() {
   if (regionRAF) { cancelAnimationFrame(regionRAF); regionRAF = null; }
   for (const r of liveRegions) easedOff.set(r.key, r.off);
   applyRegions();
 }
 
-/* ---------- 手绘感渲染 ---------- */
+/* ---------- 矢量与 DOM 元素渲染 ---------- */
 
-// 可复现随机数:seed 存在标注对象里,每次重画抖动一致
-function mulberry32(a) {
-  return function () {
-    a |= 0; a = (a + 0x6D2B79F5) | 0;
-    let t = Math.imul(a ^ (a >>> 15), 1 | a);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
+function resolveColor(c) {
+  return COLORS[c] || c || COLORS.red;
 }
 
-// 一段带弯曲和抖动的"手画直线",画两遍叠出铅笔感
-function sketchSegment(x1, y1, x2, y2, rnd, bowScale = 0.045) {
-  const dx = x2 - x1, dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  const nx = -dy / len, ny = dx / len; // 垂直方向
-  const parts = [];
-  for (let pass = 0; pass < 2; pass++) {
-    const bow = (rnd() - 0.5) * 2 * Math.min(9, len * bowScale);
-    const j = () => (rnd() - 0.5) * 2.4;
-    const mx = x1 + dx * (0.4 + rnd() * 0.2) + nx * bow + j();
-    const my = y1 + dy * (0.4 + rnd() * 0.2) + ny * bow + j();
-    parts.push(`M${x1 + j()} ${y1 + j()} Q${mx} ${my} ${x2 + j()} ${y2 + j()}`);
+function makeCleanArrow(item) {
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('class', 'arrow-clean');
+  g.dataset.id = item.id;
+  const shaft = document.createElementNS(SVG_NS, 'path');
+  shaft.setAttribute('class', 'arrow-shaft');
+  const head = document.createElementNS(SVG_NS, 'polygon');
+  head.setAttribute('class', 'arrow-head');
+  head.setAttribute('stroke', 'none');
+  g.appendChild(shaft);
+  g.appendChild(head);
+  updateCleanArrow(g, item);
+  return g;
+}
+
+function updateCleanArrow(g, item) {
+  const col = resolveColor(item.color);
+  const sw = drawGeom.strokeWidthOf(item);
+  const geoA = drawGeom.cleanArrowGeometry(item);
+  const shaft = g.querySelector('.arrow-shaft');
+  const head = g.querySelector('.arrow-head');
+  if (shaft) {
+    shaft.setAttribute('d', geoA.shaftPath);
+    shaft.setAttribute('stroke', col);
+    shaft.setAttribute('stroke-width', String(sw));
   }
-  return parts.join(' ');
-}
-
-function arrowPath(item) {
-  const [x1, y1] = item.from, [x2, y2] = item.to;
-  const rnd = mulberry32(item.seed);
-  const dx = x2 - x1, dy = y2 - y1;
-  const len = Math.hypot(dx, dy) || 1;
-  const ang = Math.atan2(dy, dx);
-  const headLen = Math.min(16, 8 + len * 0.12);
-  let d = sketchSegment(x1, y1, x2, y2, rnd);
-  for (const side of [-1, 1]) {
-    const a = ang + Math.PI + side * 0.46 + (rnd() - 0.5) * 0.1;
-    d += ' ' + sketchSegment(x2, y2, x2 + Math.cos(a) * headLen, y2 + Math.sin(a) * headLen, rnd, 0.1);
+  if (head) {
+    head.setAttribute('points', geoA.headPolygonStr);
+    head.setAttribute('fill', col);
   }
-  return d;
 }
 
-// 手绘方框:四条边各画一段带抖动的"手画线",四角自然不闭合、透着随手感
-function rectPath(item) {
-  const [x1, y1] = item.from, [x2, y2] = item.to;
-  const ax = Math.min(x1, x2), ay = Math.min(y1, y2);
-  const bx = Math.max(x1, x2), by = Math.max(y1, y2);
-  const rnd = mulberry32(item.seed);
-  const seg = (a, b, c, d) => sketchSegment(a, b, c, d, rnd, 0.02); // 直边少弯一点
-  return [seg(ax, ay, bx, ay), seg(bx, ay, bx, by), seg(bx, by, ax, by), seg(ax, by, ax, ay)].join(' ');
+function makeStep(item) {
+  const g = document.createElementNS(SVG_NS, 'g');
+  g.setAttribute('class', 'step-item');
+  g.dataset.id = item.id;
+  const circle = document.createElementNS(SVG_NS, 'circle');
+  circle.setAttribute('class', 'step-circle');
+  circle.setAttribute('stroke-width', '2');
+  const txt = document.createElementNS(SVG_NS, 'text');
+  txt.setAttribute('class', 'step-label');
+  txt.setAttribute('text-anchor', 'middle');
+  txt.setAttribute('dominant-baseline', 'central');
+  txt.setAttribute('font-family', "'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif");
+  txt.setAttribute('font-weight', '700');
+  txt.setAttribute('stroke', 'none');
+  g.appendChild(circle);
+  g.appendChild(txt);
+  updateStepEl(g, item);
+  return g;
 }
 
-// 荧光笔:一条直带(起点→终点),近水平时自动拉平,像划重点;宽 butt 端不自叠加深
-function hlBandPath(item) {
-  const [x1, y1] = item.from, [x2, y2] = item.to;
-  return `M${x1} ${y1} L${x2} ${y2}`;
-}
-
-// 自由笔迹:中点二次贝塞尔平滑
-function smoothPath(pts) {
-  if (pts.length < 2) {
-    const [x, y] = pts[0];
-    return `M${x} ${y} l0.01 0`;
+function updateStepEl(g, item) {
+  const col = resolveColor(item.color);
+  const contrast = drawGeom.stepContrast(col);
+  const r = Number.isFinite(item.radius) ? item.radius : 14;
+  const num = Math.max(1, Math.min(999, Math.round(Number(item.number) || 1)));
+  const circle = g.querySelector('.step-circle');
+  const txt = g.querySelector('.step-label');
+  if (circle) {
+    circle.setAttribute('cx', String(item.x));
+    circle.setAttribute('cy', String(item.y));
+    circle.setAttribute('r', String(r));
+    circle.setAttribute('fill', col);
+    circle.setAttribute('stroke', contrast.ring);
   }
-  let d = `M${pts[0][0]} ${pts[0][1]}`;
-  for (let i = 1; i < pts.length - 1; i++) {
-    const mx = (pts[i][0] + pts[i + 1][0]) / 2, my = (pts[i][1] + pts[i + 1][1]) / 2;
-    d += ` Q${pts[i][0]} ${pts[i][1]} ${mx} ${my}`;
+  if (txt) {
+    txt.setAttribute('x', String(item.x));
+    txt.setAttribute('y', String(item.y));
+    txt.setAttribute('font-size', String(drawGeom.stepFontSize(num, r)));
+    txt.setAttribute('fill', contrast.text);
+    txt.textContent = String(num);
   }
-  const last = pts[pts.length - 1];
-  d += ` L${last[0]} ${last[1]}`;
-  return d;
 }
-
-/* ---------- 渲染 ---------- */
 
 function makePath(item) {
-  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  if (item.type === 'arrow' && drawGeom.effectiveStyle(item) === 'clean') {
+    return makeCleanArrow(item);
+  }
+  const p = document.createElementNS(SVG_NS, 'path');
   p.dataset.id = item.id;
-  p.setAttribute('stroke', COLORS[item.color] || item.color);
+  p.setAttribute('stroke', resolveColor(item.color));
+  const sw = drawGeom.strokeWidthOf(item);
+  p.setAttribute('stroke-width', String(sw));
   if (item.type === 'pen') {
-    p.setAttribute('d', smoothPath(item.points));
-    p.setAttribute('stroke-width', 2.6);
+    p.setAttribute('d', drawGeom.smoothPath(item.points));
   } else if (item.type === 'hl') {
-    // 新版是直带(from/to);老存档是自由笔迹(points),两种都能画出来
-    p.setAttribute('d', item.from ? hlBandPath(item) : smoothPath(item.points));
-    p.setAttribute('stroke-width', 16);
+    p.setAttribute('d', item.from ? drawGeom.hlBandPath(item) : drawGeom.smoothPath(item.points));
+  } else if (item.type === 'line') {
+    p.setAttribute('d', drawGeom.linePath(item));
   } else if (item.type === 'arrow') {
-    p.setAttribute('d', arrowPath(item));
-    p.setAttribute('stroke-width', 2.4);
+    p.setAttribute('d', drawGeom.arrowSketchPath(item));
   } else if (item.type === 'rect') {
-    p.setAttribute('d', rectPath(item));
-    p.setAttribute('stroke-width', 2.6);
+    if (drawGeom.effectiveStyle(item) === 'clean') p.setAttribute('class', 'rect-clean');
+    p.setAttribute('d', drawGeom.rectPath(item));
+  } else if (item.type === 'ellipse') {
+    p.setAttribute('d', drawGeom.ellipsePath(item));
   }
   return p;
 }
 
+function makeStamp(item) {
+  const div = document.createElement('div');
+  div.className = 'stamp';
+  div.dataset.id = item.id;
+  div.style.left = item.x + 'px';
+  div.style.top = item.y + 'px';
+  div.style.width = item.w + 'px';
+  div.style.height = item.h + 'px';
+  const src = item.assetFile ? stampAssetMap.get(item.assetFile) : null;
+  if (src) {
+    const img = document.createElement('img');
+    img.src = src;
+    img.alt = '';
+    img.draggable = false;
+    div.appendChild(img);
+  } else {
+    div.classList.add('missing');
+    div.textContent = '图片已缺失';
+  }
+  return div;
+}
+
 function makeNote(item) {
   const div = document.createElement('div');
-  div.className = 'note';
+  const isClean = drawGeom.effectiveStyle(item) === 'clean';
+  div.className = 'note' + (isClean ? ' style-clean' : '') + (String(selectedId) === String(item.id) ? ' sel' : '');
   div.dataset.id = item.id;
   div.style.left = item.x + 'px';
   div.style.top = item.y + 'px';
@@ -266,15 +364,14 @@ function makeNote(item) {
   if (Number.isFinite(item.maxWidth) && item.maxWidth > 0) {
     div.style.maxWidth = Math.round(item.maxWidth) + 'px';
   }
-  div.style.color = COLORS[item.color] || item.color;
-  div.style.transform = `rotate(${item.rot}deg)`;
+  div.style.color = resolveColor(item.color);
+  div.style.transform = `rotate(${item.rot || 0}deg)`;
   div.title = '拖动移动 · 双击改字 · 滚轮缩放 · 选中后点颜色改色 · 右键删除';
   div.textContent = item.text || '';
   bindNote(div, item);
   return div;
 }
 
-// 测量标尺:物理像素读数 = 原始 DIP 尺寸 × 当前缩放 × devicePixelRatio;框本身保留原始几何,避免重复缩放。
 function rulerDims(item) {
   const [x1, y1] = item.from, [x2, y2] = item.to;
   const x = Math.min(x1, x2), y = Math.min(y1, y2), w = Math.abs(x2 - x1), h = Math.abs(y2 - y1);
@@ -283,19 +380,18 @@ function rulerDims(item) {
   return { x, y, w, h, scale, cx: x + w / 2, cy: y + h / 2, pw: Math.round(w * scale * dpr), ph: Math.round(h * scale * dpr) };
 }
 function makeRuler(item) {
-  const NS = 'http://www.w3.org/2000/svg';
-  const g = document.createElementNS(NS, 'g');
+  const g = document.createElementNS(SVG_NS, 'g');
   g.dataset.id = item.id;
-  const col = COLORS[item.color] || item.color;
-  const rect = document.createElementNS(NS, 'rect');
+  const col = resolveColor(item.color);
+  const rect = document.createElementNS(SVG_NS, 'rect');
   rect.setAttribute('fill', 'none'); rect.setAttribute('stroke', col);
   rect.setAttribute('stroke-width', '1.6'); rect.setAttribute('stroke-dasharray', '5 3');
-  const txt = document.createElementNS(NS, 'text');
+  const txt = document.createElementNS(SVG_NS, 'text');
   txt.setAttribute('text-anchor', 'end'); txt.setAttribute('dominant-baseline', 'central');
   txt.setAttribute('font-family', "'Segoe UI', system-ui, sans-serif");
   txt.setAttribute('font-size', '13'); txt.setAttribute('font-weight', '600');
   txt.setAttribute('fill', '#fff'); txt.setAttribute('stroke', '#18181b');
-  txt.setAttribute('stroke-width', '4'); txt.setAttribute('paint-order', 'stroke'); // 白字深描边,任何底上都清楚
+  txt.setAttribute('stroke-width', '4'); txt.setAttribute('paint-order', 'stroke');
   g.appendChild(rect); g.appendChild(txt);
   updateRuler(g, item);
   return g;
@@ -305,20 +401,18 @@ function updateRuler(g, item) {
   const rect = g.querySelector('rect'), txt = g.querySelector('text');
   rect.setAttribute('x', d.x); rect.setAttribute('y', d.y);
   rect.setAttribute('width', d.w); rect.setAttribute('height', d.h);
-  txt.setAttribute('x', d.x + d.w); txt.setAttribute('y', d.y + d.h + 12); // 标签移到框右下角外,不挡被量的内容
+  txt.setAttribute('x', d.x + d.w); txt.setAttribute('y', d.y + d.h + 12);
   updateRulerLabel(g, item);
 }
 function updateRulerLabel(g, item) {
   const d = rulerDims(item), txt = g.querySelector('text');
   const label = d.pw + ' × ' + d.ph + ' px';
   if (txt.textContent !== label) txt.textContent = label;
-  // 抵消父组在框右下角处的缩放:字号、描边和离框间距固定,位置仍跟随测量框。
   const x = d.x + d.w, y = d.y + d.h;
   const transform = `translate(${x} ${y}) scale(${1 / d.scale}) translate(${-x} ${-y})`;
   if (txt.getAttribute('transform') !== transform) txt.setAttribute('transform', transform);
 }
 
-// 放大镜镜片:一枚 div,背景是那一刻抓到的放大快照(2x),可拖动。存 img(dataURL)跟随窗口。
 function makeLoupe(item) {
   const div = document.createElement('div');
   div.className = 'loupe' + (item.shape === 'circle' ? ' circle' : '');
@@ -326,7 +420,7 @@ function makeLoupe(item) {
   div.style.left = item.x + 'px';
   div.style.top = item.y + 'px';
   const z = item.zoom || 2;
-  div.style.width = (item.w * z) + 'px';   // 显示 = 源区域 × 倍率(放大)
+  div.style.width = (item.w * z) + 'px';
   div.style.height = (item.h * z) + 'px';
   div.style.backgroundImage = 'url(' + item.img + ')';
   div.title = '放大镜(那一刻的快照)· 拖动移动 · 右键删除';
@@ -335,144 +429,10 @@ function makeLoupe(item) {
 }
 function bindLoupe(div, item) {
   div.addEventListener('mousedown', (e) => {
-    if (mode !== 'draw' || e.button !== 0) return;
+    if (mode !== 'draw' || e.button !== 0 || tool === 'select' || tool === 'eraser') return;
     if (boardShell && boardShell.isSpaceDragging()) return;
     e.stopPropagation();
-    if (tool === 'eraser') { deleteItem(item.id); return; }
-    const startX = e.clientX, startY = e.clientY;
-    const origX = item.x, origY = item.y;
-    const z = scaleFactorForInput();
-    let moved = false;
-    const move = (ev) => { moved = true; item.x = origX + (ev.clientX - startX) / z; item.y = origY + (ev.clientY - startY) / z; div.style.left = item.x + 'px'; div.style.top = item.y + 'px'; bboxCache.delete(item.id); };
-    const up = () => { window.removeEventListener('mousemove', move); window.removeEventListener('mouseup', up); if (moved) save(); };
-    window.addEventListener('mousemove', move);
-    window.addEventListener('mouseup', up);
-  });
-  div.addEventListener('contextmenu', (e) => { if (mode !== 'draw') return; e.preventDefault(); e.stopPropagation(); deleteItem(item.id); });
-}
-
-function renderItem(item) {
-  let el;
-  if (item.type === 'note') { el = makeNote(item); notesLayer.appendChild(el); }
-  else if (item.type === 'ruler') { el = makeRuler(item); inkLayer.appendChild(el); }
-  else if (item.type === 'loupe') { el = makeLoupe(item); notesLayer.appendChild(el); }
-  else { el = makePath(item); (item.type === 'hl' ? hlLayer : inkLayer).appendChild(el); }
-  elCache.set(item.id, el);   // 缓存元素(单独 Map,不进 items)
-  bboxCache.delete(item.id);  // 包围盒待用时惰性算一次
-  applyItemTransform(item);
-}
-
-function renderAll() {
-  inkLayer.innerHTML = ''; hlLayer.innerHTML = ''; notesLayer.innerHTML = '';
-  elCache.clear(); bboxCache.clear();
-  items.forEach(renderItem);
-  applyRegions(); // 渲染完按各自区位移就位(初次/重画时对齐)
-  document.body.classList.toggle('has-items', items.length > 0);
-}
-
-function removeDom(id) {
-  document.querySelectorAll(`[data-id="${id}"]`).forEach((el) => el.remove());
-  elCache.delete(id); bboxCache.delete(id);
-}
-
-/* ---------- 数据 ---------- */
-
-let saveTimer = null;
-function persistableItems() {
-  return items.filter((it) => it && it.type !== 'loupe');
-}
-function saveNow() {
-  document.body.classList.toggle('has-items', items.length > 0);
-  clearTimeout(saveTimer);
-  if (boardShell) boardShell.markDirty();
-  ipcRenderer.send('annotations-changed', persistableItems());
-}
-function save() {
-  document.body.classList.toggle('has-items', items.length > 0);
-  if (boardShell) boardShell.markDirty();
-  clearTimeout(saveTimer);
-  // 放大镜是"那一刻"的大截图快照(dataURL 几十 KB~MB),不进存档 —— 否则每次画东西都要把它全量 IPC + 写盘,
-  // 放大镜一多就拖慢。它本就是临时的:会话内跟随窗口即可,关了再开不保留。
-  saveTimer = setTimeout(() => ipcRenderer.send('annotations-changed', persistableItems()), 350);
-}
-
-// 平移单条标注对象的逻辑坐标（用于拖左/上边扩缩白板纸面时保持原有笔迹在屏幕原地不动）。
-function shiftItemCoords(it, dx, dy) {
-  if (!it) return;
-  if (it.type === 'note' || it.type === 'loupe') {
-    it.x += dx;
-    it.y += dy;
-  } else {
-    if (Array.isArray(it.from)) it.from = [it.from[0] + dx, it.from[1] + dy];
-    if (Array.isArray(it.to)) it.to = [it.to[0] + dx, it.to[1] + dy];
-    if (Array.isArray(it.points)) it.points = it.points.map(([px, py]) => [px + dx, py + dy]);
-  }
-}
-
-function shiftAllItems(dx, dy) {
-  if (!dx && !dy) return;
-  for (const it of items) shiftItemCoords(it, dx, dy);
-  for (const op of undoStack) {
-    if (op && op.op === 'del' && op.item) shiftItemCoords(op.item, dx, dy);
-  }
-  renderAll();
-  saveNow();
-}
-
-function addItem(item) {
-  items.push(item);
-  renderItem(item);
-  undoStack.push({ op: 'add', id: item.id });
-  save();
-}
-
-function deleteItem(id) {
-  const idx = items.findIndex((it) => String(it.id) === String(id));
-  if (idx === -1) return;
-  undoStack.push({ op: 'del', item: items[idx], idx });
-  items.splice(idx, 1);
-  removeDom(id);
-  save();
-}
-
-function undo() {
-  const a = undoStack.pop();
-  if (!a) return;
-  if (a.op === 'add') {
-    const idx = items.findIndex((it) => it.id === a.id);
-    if (idx !== -1) { items.splice(idx, 1); removeDom(a.id); }
-  } else if (a.op === 'scale') {
-    const it = items.find((it) => it.id === a.id);
-    if (it) { it.scale = a.before; applyItemTransform(it); }
-  } else if (a.op === 'del') {
-    items.splice(Math.min(a.idx, items.length), 0, a.item);
-    renderItem(a.item);
-  }
-  save();
-}
-
-/* ---------- 便签交互 ---------- */
-
-let activeNote = null; // 当前选中的便签对象(选中后可用颜色条改色)
-
-function selectNote(item) {
-  activeNote = item;
-  notesLayer.querySelectorAll('.note').forEach((n) => n.classList.toggle('sel', n.dataset.id == item.id));
-}
-function clearNoteSelection() {
-  activeNote = null;
-  notesLayer.querySelectorAll('.note.sel').forEach((n) => n.classList.remove('sel'));
-}
-
-function bindNote(div, item) {
-  div.addEventListener('mousedown', (e) => {
-    if (mode !== 'draw' || div.classList.contains('editing')) return;
-    if (boardShell && boardShell.isSpaceDragging()) return;
-    if (e.button !== 0) return; // 右键交给 contextmenu 删除
-    e.stopPropagation();
-    if (tool === 'eraser') { deleteItem(item.id); return; }
-    selectNote(item);
-    // 拖动（白板缩放下同步除以 zoom 保持 1:1 跟手）
+    const before = clone(item);
     const startX = e.clientX, startY = e.clientY;
     const origX = item.x, origY = item.y;
     const z = scaleFactorForInput();
@@ -481,49 +441,346 @@ function bindNote(div, item) {
       moved = true;
       item.x = origX + (ev.clientX - startX) / z;
       item.y = origY + (ev.clientY - startY) / z;
-      div.style.left = item.x + 'px'; div.style.top = item.y + 'px';
-      bboxCache.delete(item.id); // 拖动后滚动区裁剪必须使用新位置
+      div.style.left = item.x + 'px';
+      div.style.top = item.y + 'px';
+      bboxCache.delete(item.id);
     };
     const up = () => {
       window.removeEventListener('mousemove', move);
       window.removeEventListener('mouseup', up);
-      if (moved) save();
+      if (moved) {
+        history.push({ op: 'update', id: item.id, before, after: clone(item) });
+        syncHistoryButtons();
+        save();
+      }
     };
     window.addEventListener('mousemove', move);
     window.addEventListener('mouseup', up);
   });
-  // 右键删掉这一个便签
-  div.addEventListener('contextmenu', (e) => {
-    if (mode !== 'draw') return;
-    e.preventDefault(); e.stopPropagation();
-    deleteItem(item.id);
+}
+
+function createDomForItem(item) {
+  if (item.type === 'note') return makeNote(item);
+  if (item.type === 'loupe') return makeLoupe(item);
+  if (item.type === 'stamp') return makeStamp(item);
+  if (item.type === 'ruler') return makeRuler(item);
+  if (item.type === 'step') return makeStep(item);
+  return makePath(item);
+}
+
+function layerForItem(item) {
+  if (item.type === 'stamp') return stampsLayer;
+  if (item.type === 'note' || item.type === 'loupe') return notesLayer;
+  if (item.type === 'hl') return hlLayer;
+  return inkLayer;
+}
+
+function renderItem(item) {
+  const el = createDomForItem(item);
+  layerForItem(item).appendChild(el);
+  elCache.set(item.id, el);
+  bboxCache.delete(item.id);
+  applyItemTransform(item);
+  return el;
+}
+
+// 原位刷新单个对象 DOM（支持 clean arrow <g> ↔ sketch arrow <path> 结构切换并严格保持 Z 序）。
+function updateItemDom(item) {
+  if (!item) return;
+  const oldEl = elCache.get(item.id);
+  if (!oldEl) { renderItem(item); return; }
+  // 正在编辑文字的便签原地更新样式，不重挂 DOM 防失焦丢光标
+  if (item.type === 'note' && oldEl.classList.contains('editing')) {
+    oldEl.style.left = item.x + 'px';
+    oldEl.style.top = item.y + 'px';
+    oldEl.style.fontSize = (item.size || 19) + 'px';
+    oldEl.style.color = resolveColor(item.color);
+    oldEl.classList.toggle('style-clean', drawGeom.effectiveStyle(item) === 'clean');
+    if (Number.isFinite(item.maxWidth) && item.maxWidth > 0) oldEl.style.maxWidth = Math.round(item.maxWidth) + 'px';
+    else oldEl.style.maxWidth = '';
+    bboxCache.delete(item.id);
+    applyItemTransform(item);
+    return;
+  }
+  const newEl = createDomForItem(item);
+  oldEl.replaceWith(newEl);
+  elCache.set(item.id, newEl);
+  bboxCache.delete(item.id);
+  applyItemTransform(item);
+}
+
+function renderAll() {
+  if (stampsLayer) stampsLayer.innerHTML = '';
+  inkLayer.innerHTML = '';
+  hlLayer.innerHTML = '';
+  notesLayer.innerHTML = '';
+  elCache.clear();
+  bboxCache.clear();
+  items.forEach(renderItem);
+  applyRegions();
+  syncBodyClasses();
+  syncHistoryButtons();
+  syncSubToolbarFromSelection();
+}
+
+function removeDom(id) {
+  const cached = elCache.get(id);
+  if (cached && cached.parentNode) cached.remove();
+  document.querySelectorAll(`[data-id="${id}"]`).forEach((el) => el.remove());
+  elCache.delete(id);
+  bboxCache.delete(id);
+}
+
+/* ---------- 数据持久化与历史事务 ---------- */
+
+let saveTimer = null;
+function persistableItems() {
+  const out = [];
+  for (const it of items) {
+    if (!it || it.type === 'loupe') continue;
+    if (it.type === 'stamp' && Object.prototype.hasOwnProperty.call(it, 'dataURL')) {
+      const copy = { ...it };
+      delete copy.dataURL;
+      out.push(copy);
+    } else {
+      out.push(it);
+    }
+  }
+  return out;
+}
+function saveNow() {
+  syncBodyClasses();
+  clearTimeout(saveTimer);
+  if (boardShell) boardShell.markDirty();
+  ipcRenderer.send('annotations-changed', persistableItems());
+}
+function save() {
+  syncBodyClasses();
+  if (boardShell) boardShell.markDirty();
+  clearTimeout(saveTimer);
+  saveTimer = setTimeout(() => ipcRenderer.send('annotations-changed', persistableItems()), 350);
+}
+
+function syncHistoryButtons() {
+  if (undoBtn) undoBtn.disabled = !history.canUndo();
+  if (redoBtn) redoBtn.disabled = !history.canRedo();
+}
+
+function shiftItemCoords(it, dx, dy) {
+  drawGeom.translateItem(it, dx, dy);
+}
+
+function shiftAllItems(dx, dy) {
+  if (!dx && !dy) return;
+  for (const it of items) shiftItemCoords(it, dx, dy);
+  history.shiftAll(dx, dy, shiftItemCoords);
+  renderAll();
+  saveNow();
+}
+
+function addItem(item, { recordHistory = true } = {}) {
+  const idx = items.length;
+  items.push(item);
+  renderItem(item);
+  if (recordHistory) {
+    history.push({ op: 'add', item, index: idx });
+    syncHistoryButtons();
+  }
+  save();
+}
+
+function deleteItem(id, { recordHistory = true } = {}) {
+  const idx = items.findIndex((it) => String(it.id) === String(id));
+  if (idx === -1) return;
+  const removed = items[idx];
+  if (recordHistory) {
+    history.push({ op: 'del', item: removed, index: idx });
+    syncHistoryButtons();
+  }
+  items.splice(idx, 1);
+  removeDom(id);
+  if (String(selectedId) === String(id)) {
+    selectedId = null;
+    if (selectionLayer) selectionLayer.clear();
+    syncSubToolbarFromSelection();
+  }
+  save();
+}
+
+function undo() {
+  finishEraserGesture();
+  const res = history.undo(items);
+  if (!res.changed) return;
+  items = res.items;
+  renderAll();
+  save();
+}
+
+function redo() {
+  finishEraserGesture();
+  const res = history.redo(items);
+  if (!res.changed) return;
+  items = res.items;
+  renderAll();
+  save();
+}
+
+/* ---------- 独立选框交互层集成 ---------- */
+
+function getSelectedItem() {
+  if (selectedId === null || selectedId === undefined) return null;
+  return items.find((it) => String(it.id) === String(selectedId)) || null;
+}
+
+const selectionLayer = window.WASelectionLayer ? window.WASelectionLayer.create({
+  svgEl: selectionSvg,
+  getItems: () => items,
+  getMode: () => mode,
+  getTool: () => tool,
+  getZoom: () => scaleFactorForInput(),
+  toCanvasPt: (x, y) => toCanvasPt(x, y),
+  isSpaceDragging: () => !!(boardShell && boardShell.isSpaceDragging()),
+  getItemOffsetY: (it) => dyOf(it),
+  getNoteBox: (it) => bboxOf(it),
+  isVisible: (it) => isItemVisible(it),
+  onSelectionChange: (id) => {
+    selectedId = id;
+    notesLayer.querySelectorAll('.note').forEach((n) => n.classList.toggle('sel', String(n.dataset.id) === String(id)));
+    syncSubToolbarFromSelection();
+  },
+  onItemMutated: (item) => {
+    updateItemDom(item);
+  },
+  onCommitUpdate: (id, beforeSnap, afterSnap, mergeKey) => {
+    history.push({ op: 'update', id, before: beforeSnap, after: afterSnap, mergeKey: mergeKey || null });
+    syncHistoryButtons();
+    syncSubToolbarFromSelection();
+    save();
+  },
+  onDblClickNote: (item) => {
+    const div = elCache.get(item.id);
+    if (div) editNote(div, item, { isNew: false });
+  },
+  onDblClickStep: (item) => {
+    focusStepNumInput(item);
+  },
+}) : null;
+
+function selectNote(item) {
+  selectedId = item ? item.id : null;
+  notesLayer.querySelectorAll('.note').forEach((n) => n.classList.toggle('sel', item && String(n.dataset.id) === String(item.id)));
+  if (selectionLayer && tool === 'select') selectionLayer.select(selectedId);
+  else syncSubToolbarFromSelection();
+}
+function clearNoteSelection() {
+  selectedId = null;
+  notesLayer.querySelectorAll('.note.sel').forEach((n) => n.classList.remove('sel'));
+  if (selectionLayer) selectionLayer.clear();
+  else syncSubToolbarFromSelection();
+}
+
+/* ---------- 便签编辑与事务分流 ---------- */
+
+function bindNote(div, item) {
+  div.addEventListener('mousedown', (e) => {
+    if (mode !== 'draw' || div.classList.contains('editing')) return;
+    if (tool === 'select' || tool === 'eraser') return;
+    if (boardShell && boardShell.isSpaceDragging()) return;
+    if (e.button !== 0) return;
+    e.stopPropagation();
+    selectNote(item);
+    const before = clone(item);
+    const startX = e.clientX, startY = e.clientY;
+    const origX = item.x, origY = item.y;
+    const z = scaleFactorForInput();
+    let moved = false;
+    const move = (ev) => {
+      moved = true;
+      item.x = origX + (ev.clientX - startX) / z;
+      item.y = origY + (ev.clientY - startY) / z;
+      div.style.left = item.x + 'px';
+      div.style.top = item.y + 'px';
+      bboxCache.delete(item.id);
+    };
+    const up = () => {
+      window.removeEventListener('mousemove', move);
+      window.removeEventListener('mouseup', up);
+      if (moved) {
+        history.push({ op: 'update', id: item.id, before, after: clone(item) });
+        syncHistoryButtons();
+        save();
+      }
+    };
+    window.addEventListener('mousemove', move);
+    window.addEventListener('mouseup', up);
   });
-  // 滚轮缩放字号(悬停便签滚动)
   div.addEventListener('wheel', (e) => {
     if (mode !== 'draw') return;
-    if (wheelMode === 'zoom' && !div.classList.contains('editing')) return; // 交给单条标注缩放
+    if (wheelMode === 'zoom' && !div.classList.contains('editing')) return;
     e.preventDefault(); e.stopPropagation();
+    const before = clone(item);
     const s = Math.max(10, Math.min(80, (item.size || 19) + (e.deltaY < 0 ? 2 : -2)));
-    item.size = s; div.style.fontSize = s + 'px'; bboxCache.delete(item.id); // 字号变了,包围盒重算
+    if (s === item.size) return;
+    item.size = s;
+    div.style.fontSize = s + 'px';
+    bboxCache.delete(item.id);
     selectNote(item);
+    history.push({ op: 'update', id: item.id, before, after: clone(item), mergeKey: 'notesize:' + item.id });
+    syncHistoryButtons();
+    if (selectionLayer) selectionLayer.refresh();
     save();
   }, { passive: false });
   div.addEventListener('dblclick', (e) => {
-    if (mode !== 'draw') return;
+    if (mode !== 'draw' || tool === 'select' || tool === 'eraser') return;
     e.stopPropagation();
-    editNote(div, item);
+    editNote(div, item, { isNew: false });
   });
 }
 
-// 显式提交正在编辑中的便签（既供 blur 调用，也供白板关闭/退出冲刷协议在失焦窗口下强制落字）。
 function commitNoteEl(div, item) {
   if (!div || !div.classList.contains('editing')) return;
+  const ctx = div._noteEditCtx || { isNew: false, beforeSnap: null };
+  delete div._noteEditCtx;
   div.contentEditable = 'false';
   div.classList.remove('editing');
+  editingNote = notesLayer.querySelectorAll('.note.editing').length > 0;
+  syncBodyClasses();
+
   item.text = div.innerText.replace(/\n+$/, '');
-  bboxCache.delete(item.id); // 文字变了,包围盒重算
-  if (!item.text.trim()) deleteItem(item.id);
-  else save();
+  bboxCache.delete(item.id);
+  const idx = items.findIndex((it) => String(it.id) === String(item.id));
+
+  if (ctx.isNew) {
+    if (!item.text.trim()) {
+      if (idx !== -1) items.splice(idx, 1);
+      removeDom(item.id);
+      if (String(selectedId) === String(item.id)) selectedId = null;
+      syncBodyClasses();
+    } else {
+      history.push({ op: 'add', item: clone(item), index: idx >= 0 ? idx : items.length - 1 });
+      syncHistoryButtons();
+      save();
+    }
+  } else {
+    if (!item.text.trim()) {
+      if (idx !== -1) items.splice(idx, 1);
+      removeDom(item.id);
+      if (String(selectedId) === String(item.id)) selectedId = null;
+      if (ctx.beforeSnap) {
+        history.push({ op: 'del', item: ctx.beforeSnap, index: Math.max(0, idx) });
+        syncHistoryButtons();
+      }
+      save();
+    } else if (!ctx.beforeSnap || ctx.beforeSnap.text !== item.text) {
+      if (ctx.beforeSnap) {
+        history.push({ op: 'update', id: item.id, before: ctx.beforeSnap, after: clone(item) });
+        syncHistoryButtons();
+      }
+      save();
+    }
+  }
+  if (selectionLayer) selectionLayer.refresh();
+  syncSubToolbarFromSelection();
 }
 
 function commitEditingNotes() {
@@ -531,13 +788,18 @@ function commitEditingNotes() {
     const it = items.find((x) => String(x.id) === String(div.dataset.id));
     if (it) commitNoteEl(div, it);
   });
+  commitStepInput();
 }
 
-function editNote(div, item) {
+function editNote(div, item, opts = {}) {
+  const isNew = !!(opts && opts.isNew);
+  if (!div || !item) return;
   selectNote(item);
+  div._noteEditCtx = { isNew, beforeSnap: isNew ? null : clone(item) };
   div.classList.add('editing');
   div.contentEditable = 'true';
-  // 窗口刚拿到焦点时直接 focus 偶尔不生效,下一帧再抓一次并把光标放到末尾
+  editingNote = true;
+  syncBodyClasses();
   requestAnimationFrame(() => {
     if (!div.classList.contains('editing')) return;
     div.focus();
@@ -551,16 +813,97 @@ function editNote(div, item) {
   const finish = () => commitNoteEl(div, item);
   div.addEventListener('blur', finish, { once: true });
   div.addEventListener('keydown', (e) => {
-    // Esc 或 Ctrl+Enter 结束输入;单独回车换行
     if (e.key === 'Escape' || (e.key === 'Enter' && (e.ctrlKey || e.metaKey))) {
       e.preventDefault(); e.stopPropagation(); div.blur();
     }
   });
 }
 
-/* ---------- 画布交互 ---------- */
+/* ---------- 序号气泡数字框编辑 ---------- */
 
-// 橡皮擦圆形范围:光标和命中框都用显示坐标,圈内碰到的标注都擦掉;滚轮改半径。
+let stepInputOrigNum = null;
+let stepInputItemId = null;
+
+function focusStepNumInput(item) {
+  if (!stepNumInput || !item || item.type !== 'step') return;
+  syncSubToolbarFromSelection();
+  stepInputOrigNum = item.number;
+  stepInputItemId = item.id;
+  stepNumInput.value = String(item.number || 1);
+  requestAnimationFrame(() => {
+    stepNumInput.focus();
+    stepNumInput.select();
+  });
+}
+
+function commitStepInput({ cancel = false } = {}) {
+  if (!stepNumInput || stepInputItemId === null) return;
+  const targetId = stepInputItemId;
+  const origNum = stepInputOrigNum;
+  stepInputItemId = null;
+  stepInputOrigNum = null;
+  const item = items.find((it) => String(it.id) === String(targetId) && it.type === 'step');
+  if (!item) return;
+  if (cancel) {
+    stepNumInput.value = String(origNum || item.number || 1);
+    return;
+  }
+  const parsed = parseInt(String(stepNumInput.value || '').trim(), 10);
+  const nextNum = Number.isFinite(parsed) ? drawGeom.clamp(parsed, 1, 999) : (origNum || item.number || 1);
+  stepNumInput.value = String(nextNum);
+  if (nextNum === item.number) return;
+  const before = clone(item);
+  item.number = nextNum;
+  updateItemDom(item);
+  history.push({ op: 'update', id: item.id, before, after: clone(item) });
+  syncHistoryButtons();
+  if (selectionLayer) selectionLayer.refresh();
+  save();
+}
+
+function adjustSelectedStep(delta) {
+  const item = getSelectedItem();
+  if (!item || item.type !== 'step') return;
+  const nextNum = drawGeom.clamp((item.number || 1) + delta, 1, 999);
+  if (nextNum === item.number) return;
+  const before = clone(item);
+  item.number = nextNum;
+  updateItemDom(item);
+  if (stepNumInput) stepNumInput.value = String(nextNum);
+  history.push({ op: 'update', id: item.id, before, after: clone(item) });
+  syncHistoryButtons();
+  if (selectionLayer) selectionLayer.refresh();
+  save();
+}
+
+if (stepNumInput) {
+  stepNumInput.addEventListener('focus', () => {
+    const item = getSelectedItem();
+    if (item && item.type === 'step') {
+      stepInputOrigNum = item.number;
+      stepInputItemId = item.id;
+    }
+  });
+  stepNumInput.addEventListener('blur', () => commitStepInput({ cancel: false }));
+  stepNumInput.addEventListener('keydown', (e) => {
+    if (e.key === 'Enter') {
+      e.preventDefault(); e.stopPropagation();
+      stepNumInput.blur();
+    } else if (e.key === 'Escape') {
+      e.preventDefault(); e.stopPropagation();
+      commitStepInput({ cancel: true });
+      stepNumInput.blur();
+    }
+  });
+}
+if (stepNumDecBtn) stepNumDecBtn.addEventListener('click', () => adjustSelectedStep(-1));
+if (stepNumIncBtn) stepNumIncBtn.addEventListener('click', () => adjustSelectedStep(1));
+if (selDeleteBtn) selDeleteBtn.addEventListener('click', () => {
+  if (selectedId !== null) deleteItem(selectedId);
+});
+
+/* ---------- 双模式橡皮擦与单手势原子撤销 ---------- */
+
 let eraserRadius = 30;
 const eraserRing = document.getElementById('eraser-ring');
 function updateRing(x, y) {
@@ -568,34 +911,117 @@ function updateRing(x, y) {
   eraserRing.style.left = x + 'px'; eraserRing.style.top = y + 'px';
   eraserRing.style.width = (eraserRadius * 2) + 'px'; eraserRing.style.height = (eraserRadius * 2) + 'px';
 }
-// 圆(cx,cy,r)与矩形是否相交:圆心到矩形最近点距离 ≤ r
-function circleRectHit(cx, cy, r, rx, ry, rw, rh) {
-  const nx = Math.max(rx, Math.min(cx, rx + rw)), ny = Math.max(ry, Math.min(cy, ry + rh));
-  return (cx - nx) ** 2 + (cy - ny) ** 2 <= r * r;
+
+function startEraserGesture() {
+  if (eraserGesture) return;
+  const origById = new Map();
+  items.forEach((it, idx) => origById.set(String(it.id), { item: clone(it), index: idx }));
+  eraserGesture = { origById, touchedOrigIds: new Set(), changed: false };
 }
-// 擦掉圆范围内碰到的所有标注
-function eraseInCircle(cx, cy) {
-  for (const it of [...items]) {
-    const el = elCache.get(it.id);
-    if (!el || el.style.visibility === 'hidden') continue;
-    // 鼠标/圆光标是屏幕上的窗口本地坐标,命中也用实际显示的框(含缩放、旋转、滚动)。
-    const b = el.getBoundingClientRect();
-    if (circleRectHit(cx, cy, eraserRadius, b.x, b.y, b.width, b.height)) deleteItem(it.id);
+
+function finishEraserGesture() {
+  if (!eraserGesture) return;
+  const g = eraserGesture;
+  eraserGesture = null;
+  if (!g.changed) return;
+
+  const removed = [];
+  for (const idKey of g.touchedOrigIds) {
+    const orig = g.origById.get(idKey);
+    if (orig) removed.push({ item: orig.item, index: orig.index });
+  }
+  removed.sort((a, b) => a.index - b.index);
+
+  const added = [];
+  items.forEach((it, idx) => {
+    if (!g.origById.has(String(it.id))) {
+      added.push({ item: clone(it), index: idx });
+    }
+  });
+
+  if (removed.length || added.length) {
+    history.push({ op: 'replace', removed, added });
+    syncHistoryButtons();
+    if (selectionLayer) selectionLayer.refresh();
+    syncSubToolbarFromSelection();
+    save();
   }
 }
 
-let drawing = null; // 进行中的笔画
+function eraseInCircle(cx, cy) {
+  startEraserGesture();
+  const [lx, ly] = toCanvasPt(cx, cy);
+  const lr = eraserRadius / scaleFactorForInput();
+  let mutated = false;
+
+  for (const it of [...items]) {
+    if (!it || it.type === 'stamp') continue;
+    if (!isItemVisible(it)) continue;
+    const res = drawGeom.eraseItemWithCircle(it, [lx, ly], lr, {
+      mode: eraserMode,
+      getItemOffsetY: dyOf,
+      getNoteBox: bboxOf,
+      isVisible: isItemVisible,
+      allocId: () => nextId++,
+    });
+    if (res.action === 'unchanged') continue;
+    const idx = items.findIndex((x) => String(x.id) === String(it.id));
+    if (idx === -1) continue;
+
+    if (eraserGesture && eraserGesture.origById.has(String(it.id))) {
+      eraserGesture.touchedOrigIds.add(String(it.id));
+    }
+
+    if (res.action === 'delete') {
+      items.splice(idx, 1);
+      removeDom(it.id);
+      if (String(selectedId) === String(it.id)) {
+        selectedId = null;
+        if (selectionLayer) selectionLayer.clear();
+      }
+      mutated = true;
+    } else if (res.action === 'split' && Array.isArray(res.items) && res.items.length) {
+      const oldEl = elCache.get(it.id);
+      items.splice(idx, 1, ...res.items);
+      const frag = document.createDocumentFragment();
+      for (const piece of res.items) {
+        const pieceEl = createDomForItem(piece);
+        elCache.set(piece.id, pieceEl);
+        bboxCache.delete(piece.id);
+        applyItemTransform(piece);
+        frag.appendChild(pieceEl);
+      }
+      if (oldEl && oldEl.parentNode) {
+        oldEl.replaceWith(frag);
+      } else {
+        layerForItem(res.items[0]).appendChild(frag);
+      }
+      elCache.delete(it.id);
+      bboxCache.delete(it.id);
+      if (String(selectedId) === String(it.id)) {
+        selectedId = null;
+        if (selectionLayer) selectionLayer.clear();
+      }
+      mutated = true;
+    }
+  }
+
+  if (mutated) {
+    if (eraserGesture) eraserGesture.changed = true;
+    save();
+  }
+}
+
+/* ---------- 画布绘画交互 ---------- */
 
 svg.addEventListener('mousedown', (e) => {
   if (mode !== 'draw' || e.button !== 0) return;
   if (boardShell && boardShell.isSpaceDragging()) return;
-  clearNoteSelection(); // 在空白处落笔,取消便签选中
   const [x, rawY] = toCanvasPt(e.clientX, e.clientY);
   const y = cy(rawY);
-  // 不在落笔当下定 roff0:画笔模式下浮层在前台、读不到目标滚动区。回到查看模式由 bindPending 延迟绑定。
+  lastPointerCanvas = [x, y];
 
   if (regionShotArm) {
-    // 框选区域截图:框一块,松手截那块(复用放大镜的橡皮筋样式;橡皮筋在视口坐标系)
     const band = document.createElement('div');
     band.className = 'loupe-band';
     band.style.left = e.clientX + 'px'; band.style.top = e.clientY + 'px'; band.style.width = '0'; band.style.height = '0';
@@ -603,28 +1029,57 @@ svg.addEventListener('mousedown', (e) => {
     drawing = { type: 'regionshot', from: [x, y], band, region: null };
     return;
   }
+
+  // select 工具由 selection-layer 接管，严禁穿透到此处误建对象
+  if (tool === 'select') return;
+
+  clearNoteSelection();
+
   if (tool === 'eraser') {
-    eraseInCircle(e.clientX, e.clientY); // 橡皮擦与 el.getBoundingClientRect() 统一在视口坐标判定
+    startEraserGesture();
+    eraseInCircle(e.clientX, e.clientY);
     drawing = { type: 'eraser' };
     return;
   }
   if (tool === 'note') {
-    const item = { id: nextId++, type: 'note', color, x, y: y - 12, text: '', rot: (Math.random() * 5 - 2.5), size: 19 };
-    addItem(item);
-    undoStack.pop(); // 空便签不占撤销位,blur 时若为空会自动删除
-    const div = notesLayer.querySelector(`[data-id="${item.id}"]`);
-    editNote(div, item);
+    const isClean = drawStyle === 'clean';
+    const item = {
+      id: nextId++,
+      type: 'note',
+      style: drawStyle,
+      color,
+      x,
+      y: y - 12,
+      text: '',
+      rot: isClean ? 0 : (Math.random() * 5 - 2.5),
+      size: drawGeom.widthForPreset(widthPreset, 'note'),
+    };
+    addItem(item, { recordHistory: false });
+    const div = elCache.get(item.id);
+    editNote(div, item, { isNew: true });
+    return;
+  }
+  if (tool === 'step') {
+    const item = {
+      id: nextId++,
+      type: 'step',
+      color,
+      number: drawGeom.nextStepNumber(items),
+      x,
+      y,
+      radius: drawGeom.widthForPreset(widthPreset, 'step'),
+    };
+    drawing = { type: 'step', item, el: makeStep(item) };
+    inkLayer.appendChild(drawing.el);
     return;
   }
   if (tool === 'ruler') {
-    // 测量标尺:拖一个框量像素,单独走 makeRuler(不套 makePath)
     drawing = { type: 'ruler', item: { id: nextId++, type: 'ruler', color, from: [x, y], to: [x, y] } };
     drawing.el = makeRuler(drawing.item);
     inkLayer.appendChild(drawing.el);
     return;
   }
   if (tool === 'loupe') {
-    // 放大镜:先框选一块(橡皮筋),松手再抓那块的放大快照
     const band = document.createElement('div');
     band.className = 'loupe-band';
     band.style.left = e.clientX + 'px'; band.style.top = e.clientY + 'px'; band.style.width = '0'; band.style.height = '0';
@@ -632,26 +1087,56 @@ svg.addEventListener('mousedown', (e) => {
     drawing = { type: 'loupe', from: [x, y], band, region: null };
     return;
   }
-  if (tool === 'arrow' || tool === 'rect' || tool === 'hl') {
-    // 两点型:箭头 / 方框 / 荧光带,都靠 from→to 定形
-    drawing = { type: tool, item: { id: nextId++, type: tool, color, from: [x, y], to: [x, y], seed: (Math.random() * 1e9) | 0 } };
-  } else {
-    drawing = { type: tool, item: { id: nextId++, type: tool, color, points: [[x, y]] } };
+  if (tool === 'line' || tool === 'arrow' || tool === 'rect' || tool === 'ellipse' || tool === 'hl') {
+    const item = {
+      id: nextId++,
+      type: tool,
+      color,
+      strokeWidth: drawGeom.widthForPreset(widthPreset, tool),
+      from: [x, y],
+      to: [x, y],
+      seed: (Math.random() * 1e9) | 0,
+    };
+    if (tool !== 'hl') item.style = drawStyle;
+    drawing = { type: tool, item, el: makePath(item) };
+    (tool === 'hl' ? hlLayer : inkLayer).appendChild(drawing.el);
+    return;
   }
-  drawing.el = makePath(drawing.item);
-  (tool === 'hl' ? hlLayer : inkLayer).appendChild(drawing.el);
+  if (tool === 'pen') {
+    const item = {
+      id: nextId++,
+      type: 'pen',
+      color,
+      strokeWidth: drawGeom.widthForPreset(widthPreset, 'pen'),
+      points: [[x, y]],
+    };
+    drawing = { type: 'pen', item, el: makePath(item) };
+    inkLayer.appendChild(drawing.el);
+  }
 });
 
 window.addEventListener('mousemove', (e) => {
+  if (mode === 'draw') {
+    const pt = toCanvasPt(e.clientX, e.clientY);
+    lastPointerCanvas = [pt[0], cy(pt[1])];
+    if (tool === 'eraser') updateRing(e.clientX, e.clientY);
+  }
   if (!drawing) return;
   if (drawing.type === 'eraser') {
-    if (e.buttons & 1) eraseInCircle(e.clientX, e.clientY);   // 按住划过:视口坐标统一命中判定
+    if (e.buttons & 1) eraseInCircle(e.clientX, e.clientY);
     return;
   }
   const [x, rawY] = toCanvasPt(e.clientX, e.clientY);
   const y = cy(rawY);
+
+  if (drawing.type === 'step') {
+    drawing.item.x = x;
+    drawing.item.y = y;
+    updateStepEl(drawing.el, drawing.item);
+    return;
+  }
   if (drawing.type === 'ruler') {
-    drawing.item.to = [x, y];
+    drawing.item.to = drawGeom.constrainDrawPoint('ruler', drawing.item.from, [x, y], e.shiftKey);
     updateRuler(drawing.el, drawing.item);
     return;
   }
@@ -664,24 +1149,30 @@ window.addEventListener('mousemove', (e) => {
     b.style.left = (bx * z) + 'px'; b.style.top = (by * z) + 'px'; b.style.width = (bw * z) + 'px'; b.style.height = (bh * z) + 'px';
     return;
   }
-  if (drawing.type === 'arrow') {
-    drawing.item.to = [x, y];
-    drawing.el.setAttribute('d', arrowPath(drawing.item));
+  if (drawing.type === 'line') {
+    drawing.item.to = drawGeom.constrainDrawPoint('line', drawing.item.from, [x, y], e.shiftKey);
+    drawing.el.setAttribute('d', drawGeom.linePath(drawing.item));
+  } else if (drawing.type === 'arrow') {
+    drawing.item.to = drawGeom.constrainDrawPoint('arrow', drawing.item.from, [x, y], e.shiftKey);
+    if (drawGeom.effectiveStyle(drawing.item) === 'clean') updateCleanArrow(drawing.el, drawing.item);
+    else drawing.el.setAttribute('d', drawGeom.arrowSketchPath(drawing.item));
   } else if (drawing.type === 'rect') {
-    drawing.item.to = [x, y];
-    drawing.el.setAttribute('d', rectPath(drawing.item));
+    drawing.item.to = drawGeom.constrainDrawPoint('rect', drawing.item.from, [x, y], e.shiftKey);
+    drawing.el.setAttribute('d', drawGeom.rectPath(drawing.item));
+  } else if (drawing.type === 'ellipse') {
+    drawing.item.to = drawGeom.constrainDrawPoint('ellipse', drawing.item.from, [x, y], e.shiftKey);
+    drawing.el.setAttribute('d', drawGeom.ellipsePath(drawing.item));
   } else if (drawing.type === 'hl') {
     const [x1, y1] = drawing.item.from;
-    // 近水平就把终点拉平到同一行(划重点自动出直线),明显斜着划才保留角度
     const y2 = Math.abs(y - y1) < Math.abs(x - x1) * 0.35 ? y1 : y;
     drawing.item.to = [x, y2];
-    drawing.el.setAttribute('d', hlBandPath(drawing.item));
-  } else {
+    drawing.el.setAttribute('d', drawGeom.hlBandPath(drawing.item));
+  } else if (drawing.type === 'pen') {
     const pts = drawing.item.points;
     const last = pts[pts.length - 1];
     if (Math.hypot(x - last[0], y - last[1]) > 2.5) {
       pts.push([x, y]);
-      drawing.el.setAttribute('d', smoothPath(pts));
+      drawing.el.setAttribute('d', drawGeom.smoothPath(pts));
     }
   }
 });
@@ -690,59 +1181,237 @@ window.addEventListener('mouseup', () => {
   if (!drawing) return;
   const d = drawing;
   drawing = null;
-  if (d.type === 'eraser') return;
+  if (d.type === 'eraser') {
+    finishEraserGesture();
+    return;
+  }
   if (d.type === 'loupe') {
     if (d.band) d.band.remove();
     const r = d.region;
-    if (r && r.w >= 10 && r.h >= 10) requestLoupe(r); // 太小忽略
+    if (r && r.w >= 10 && r.h >= 10) requestLoupe(r);
     return;
   }
   if (d.type === 'regionshot') {
     if (d.band) d.band.remove();
     regionShotArm = false;
-    svg.style.cursor = CURSORS[tool] || 'crosshair'; // 复原光标
+    syncBodyClasses();
+    svg.style.cursor = CURSORS[tool] || 'crosshair';
     const r = d.region;
-    if (r && r.w >= 8 && r.h >= 8) requestRegionShot(r); // 太小忽略
+    if (r && r.w >= 8 && r.h >= 8) requestRegionShot(r);
     return;
   }
   d.el.remove();
+  if (d.type === 'line') {
+    const [x1, y1] = d.item.from, [x2, y2] = d.item.to;
+    if (Math.hypot(x2 - x1, y2 - y1) < 6) return;
+  }
   if (d.type === 'arrow' || d.type === 'hl') {
     const [x1, y1] = d.item.from, [x2, y2] = d.item.to;
-    if (Math.hypot(x2 - x1, y2 - y1) < 8) return; // 误触:太短不成一笔
+    if (Math.hypot(x2 - x1, y2 - y1) < 8) return;
   }
-  if (d.type === 'rect' || d.type === 'ruler') {
+  if (d.type === 'rect' || d.type === 'ellipse' || d.type === 'ruler') {
     const [x1, y1] = d.item.from, [x2, y2] = d.item.to;
-    if (Math.abs(x2 - x1) < 8 && Math.abs(y2 - y1) < 8) return; // 误触:太小不成一框/一尺
+    if (Math.abs(x2 - x1) < 8 && Math.abs(y2 - y1) < 8) return;
   }
   addItem(d.item);
 });
 
-// 右键任意一笔(画笔/箭头/荧光笔)删掉这一个
-svg.addEventListener('contextmenu', (e) => {
-  if (mode !== 'draw') return;
-  const t = e.target.closest && e.target.closest('[data-id]');
-  if (t) { e.preventDefault(); e.stopPropagation(); deleteItem(t.dataset.id); }
+window.addEventListener('blur', () => {
+  finishEraserGesture();
 });
+
+// 统一右键快捷删除：挂载在共同父容器 #board-stage，覆盖所有图层（含 stamp、select 态、step、clean arrow、note、loupe）
+if (boardStage) {
+  boardStage.addEventListener('contextmenu', (e) => {
+    if (mode !== 'draw' || isTextInputActive()) return;
+    const pt = toCanvasPt(e.clientX, e.clientY);
+    const hit = drawGeom.hitTestItems(items, pt, {
+      zoom: scaleFactorForInput(),
+      getItemOffsetY: dyOf,
+      getNoteBox: bboxOf,
+      isVisible: isItemVisible,
+    });
+    if (hit) {
+      e.preventDefault();
+      e.stopPropagation();
+      finishEraserGesture();
+      deleteItem(hit.id);
+    }
+  });
+}
+
+/* ---------- 键盘快捷键（统一输入态守卫 + 防误触） ---------- */
 
 window.addEventListener('keydown', (e) => {
   if (mode !== 'draw') return;
-  if (e.key === 'Escape') { ipcRenderer.send('exit-draw'); return; }
-  if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'z') { undo(); return; }
-  // 数字键 1-6 切工具;正在编辑便签时让数字正常打进去,不抢
-  if (/^[1-8]$/.test(e.key) && !(document.activeElement && document.activeElement.isContentEditable)) {
-    selectTool(TOOLS[Number(e.key) - 1]);
+  const editingText = isTextInputActive();
+
+  if (e.key === 'Escape') {
+    if (editingText) return; // 便签与数字框有各自 Esc 处理
+    if (regionShotArm) {
+      regionShotArm = false;
+      syncBodyClasses();
+      svg.style.cursor = CURSORS[tool] || 'crosshair';
+      showShotToast('已取消区域截图');
+      return;
+    }
+    if (selectedId !== null) {
+      clearNoteSelection();
+      return;
+    }
+    finishEraserGesture();
+    ipcRenderer.send('exit-draw');
+    return;
+  }
+
+  if (editingText) return;
+
+  const ctrl = e.ctrlKey || e.metaKey;
+  const keyLow = e.key.toLowerCase();
+
+  // Ctrl+Shift+Z / Ctrl+Y 重做（必须排在 Ctrl+Z 之前）
+  if (ctrl && !e.altKey && ((e.shiftKey && keyLow === 'z') || (!e.shiftKey && keyLow === 'y'))) {
+    e.preventDefault();
+    redo();
+    return;
+  }
+  // Ctrl+Z 撤销
+  if (ctrl && !e.shiftKey && !e.altKey && keyLow === 'z') {
+    e.preventDefault();
+    undo();
+    return;
+  }
+  // Ctrl+V 画布内粘贴图片贴片或文本便签
+  if (ctrl && !e.altKey && keyLow === 'v') {
+    if (e.repeat) { e.preventDefault(); return; }
+    e.preventDefault();
+    requestCanvasPaste();
+    return;
+  }
+
+  // Delete / Backspace 删除选中对象
+  if ((e.key === 'Delete' || e.key === 'Backspace') && selectedId !== null) {
+    e.preventDefault();
+    deleteItem(selectedId);
+    return;
+  }
+
+  // 方向键微调选中对象（1px / Shift 10px）
+  if (selectedId !== null && selectionLayer && ['ArrowUp', 'ArrowDown', 'ArrowLeft', 'ArrowRight'].includes(e.key)) {
+    e.preventDefault();
+    const step = e.shiftKey ? 10 : 1;
+    const dx = e.key === 'ArrowLeft' ? -step : e.key === 'ArrowRight' ? step : 0;
+    const dy = e.key === 'ArrowUp' ? -step : e.key === 'ArrowDown' ? step : 0;
+    selectionLayer.nudge(dx, dy);
+    return;
+  }
+
+  // 无修饰键数字键 1-8 与新工具单字母快捷键 V/L/O/N
+  if (!ctrl && !e.altKey) {
+    if (/^[1-8]$/.test(e.key)) {
+      selectTool(TOOLS[Number(e.key) - 1]);
+      return;
+    }
+    if (keyLow === 'v') { selectTool('select'); return; }
+    if (keyLow === 'l') { selectTool('line'); return; }
+    if (keyLow === 'o') { selectTool('ellipse'); return; }
+    if (keyLow === 'n') { selectTool('step'); return; }
   }
 });
 
-// 画笔模式下,空白处滚鼠标滚轮有三个作用,可循环切换(默认透明度):
-//  · 透明度:上滚变淡看清下面窗口、下滚变实(参考 PixPin 的 Ctrl+滚轮)
-//  · 缩放  :只放大 / 缩小鼠标指向的标注,围绕它自身中心;空白处不动作
-//  · 切工具:滚轮在六个工具间循环切换(配合数字键 1-6,免得频繁去够工具条)
-// 透明度作用于标注层;缩放作用于单条标注。便签在非缩放模式下滚轮仍改字号。
-// 切模式:点 / 右键 / 鼠标中键 —— 工具条左端那个小图标(◧透明度 / 🔍缩放 / ✎切工具)三态循环。
+/* ---------- 画布内 Ctrl+V 粘贴（含异步竞态守卫） ---------- */
+
+function requestCanvasPaste() {
+  if (mode !== 'draw') return;
+  const reqId = ++pasteSeq;
+  const cs = getLogicalCanvasSize();
+  const ptr = lastPointerCanvas && lastPointerCanvas[0] >= 0 && lastPointerCanvas[0] <= cs.width
+    && lastPointerCanvas[1] >= 0 && lastPointerCanvas[1] <= cs.height
+    ? { x: lastPointerCanvas[0], y: lastPointerCanvas[1] }
+    : null;
+  pendingPasteReq = { requestId: reqId, initSeq, pointer: ptr, canvasSize: cs };
+  ipcRenderer.send('canvas-paste-request', { requestId: reqId, pointer: ptr, canvasSize: cs });
+}
+
+ipcRenderer.on('canvas-paste-result', (_e, res) => {
+  if (!res || !pendingPasteReq || res.requestId !== pendingPasteReq.requestId) return;
+  const req = pendingPasteReq;
+  pendingPasteReq = null;
+  if (mode !== 'draw' || req.initSeq !== initSeq) return; // 已退出涂鸦或切标签页，丢弃过时响应
+
+  if (res.kind === 'empty') {
+    showShotToast('剪贴板为空，无法粘贴');
+    return;
+  }
+
+  const cs = req.canvasSize || getLogicalCanvasSize();
+  const anchorX = req.pointer ? req.pointer.x : cs.width / 2;
+  const anchorY = req.pointer ? req.pointer.y : cs.height / 2;
+  const anchorKey = `${Math.round(anchorX / 8)},${Math.round(anchorY / 8)}`;
+  if (anchorKey === lastPasteAnchorKey) lastPasteCount = (lastPasteCount + 1) % 6;
+  else { lastPasteAnchorKey = anchorKey; lastPasteCount = 0; }
+  const cascade = lastPasteCount * 16;
+
+  if (res.kind === 'image' && res.assetFile && res.dataURL) {
+    stampAssetMap.set(res.assetFile, res.dataURL);
+    let w = Math.max(16, Number(res.logicalW) || 120);
+    let h = Math.max(16, Number(res.logicalH) || 90);
+    const maxW = Math.max(48, cs.width * 0.6);
+    const maxH = Math.max(48, cs.height * 0.6);
+    const ratio = Math.min(1, maxW / w, maxH / h);
+    if (ratio < 1) {
+      w = Math.max(16, Math.round(w * ratio));
+      h = Math.max(16, Math.round(h * ratio));
+    }
+    const x = drawGeom.clamp(Math.round(anchorX - w / 2 + cascade), 0, Math.max(0, cs.width - w));
+    const y = drawGeom.clamp(Math.round(anchorY - h / 2 + cascade), 0, Math.max(0, cs.height - h));
+    const item = {
+      id: nextId++,
+      type: 'stamp',
+      x,
+      y,
+      w,
+      h,
+      natW: Number(res.natW) || w,
+      natH: Number(res.natH) || h,
+      assetFile: res.assetFile,
+    };
+    addItem(item);
+    selectTool('select');
+    if (selectionLayer) selectionLayer.select(item.id);
+    showShotToast('已粘贴图片 · 可拖移或拉角缩放');
+    return;
+  }
+
+  if (res.kind === 'text' && res.text) {
+    const isClean = drawStyle === 'clean';
+    const maxW = Math.min(480, Math.max(220, Math.round(cs.width * 0.72)));
+    const x = drawGeom.clamp(Math.round(anchorX - 80 + cascade), 8, Math.max(8, cs.width - 120));
+    const y = drawGeom.clamp(Math.round(anchorY - 24 + cascade), 8, Math.max(8, cs.height - 48));
+    const item = {
+      id: nextId++,
+      type: 'note',
+      style: drawStyle,
+      color,
+      x,
+      y,
+      text: res.text,
+      rot: isClean ? 0 : (Math.random() * 5 - 2.5),
+      size: drawGeom.widthForPreset(widthPreset, 'note'),
+      maxWidth: maxW,
+    };
+    addItem(item);
+    selectTool('select');
+    if (selectionLayer) selectionLayer.select(item.id);
+    showShotToast('已粘贴文字便签');
+  }
+});
+
+/* ---------- 滚轮三态与橡皮半径 ---------- */
+
 const WHEEL_MODES = ['opacity', 'zoom', 'tool'];
 let inkOpacity = 1;
-let wheelMode = 'opacity';            // 'opacity' | 'zoom' | 'tool'
+let wheelMode = 'opacity';
 let inkBadgeTimer = null;
 const inkBadge = document.getElementById('ink-badge');
 const wheelModeBtn = document.getElementById('wheel-mode');
@@ -755,6 +1424,7 @@ function showInkBadge(text) {
   inkBadgeTimer = setTimeout(() => inkBadge.classList.remove('show'), 900);
 }
 function applyInk(showBadge) {
+  if (stampsLayer) stampsLayer.style.opacity = inkOpacity;
   svg.style.opacity = inkOpacity;
   notesLayer.style.opacity = inkOpacity;
   if (showBadge) showInkBadge('标注 ' + Math.round(inkOpacity * 100) + '%');
@@ -767,7 +1437,6 @@ function setWheelMode(m) {
     (m === 'zoom' ? '滚轮 = 缩放鼠标指向的标注' : m === 'tool' ? '滚轮 = 切换工具' : '滚轮 = 标注透明度')
     + '(点击 / 中键 / 右键循环切换)';
 }
-// 循环切下一个滚轮模式,并短暂提示当前是哪个(点按钮 / 中键 / 右键都走这)
 function cycleWheelMode() {
   setWheelMode(WHEEL_MODES[(WHEEL_MODES.indexOf(wheelMode) + 1) % WHEEL_MODES.length]);
   showInkBadge(wheelMode === 'zoom' ? '🔍 滚轮 = 缩放鼠标指向的标注'
@@ -780,8 +1449,7 @@ if (wheelModeBtn) {
   wheelModeBtn.addEventListener('contextmenu', cyc);
   setWheelMode('opacity');
 }
-// 细笔迹只有几像素宽,不能要求鼠标准确压线;按实际显示范围留 10 DIP 容差。
-// 优先直接命中的标注,否则只选最近的一条;整层画布始终不参与缩放。
+
 function zoomItemAt(e) {
   const target = e.target.closest && e.target.closest('[data-id]');
   const direct = target && items.find((it) => String(it.id) === target.dataset.id);
@@ -798,31 +1466,37 @@ function zoomItemAt(e) {
   }
   return nearest;
 }
+
 window.addEventListener('wheel', (e) => {
   if (mode !== 'draw') return;
   e.preventDefault();
-  if (tool === 'eraser') {                         // 橡皮擦工具:滚轮改圆的大小(优先于滚轮三态)
+  if (tool === 'eraser') {
     eraserRadius = Math.max(10, Math.min(120, eraserRadius + (e.deltaY > 0 ? -6 : 6)));
     updateRing(e.clientX, e.clientY);
     showInkBadge('橡皮 ' + (eraserRadius * 2) + 'px');
     return;
   }
-  if (wheelMode === 'tool') {                       // 滚轮在工具间循环:下滚下一个、上滚上一个
-    const i = TOOLS.indexOf(tool);
-    selectTool(TOOLS[(i + (e.deltaY > 0 ? 1 : TOOLS.length - 1)) % TOOLS.length]);
+  if (wheelMode === 'tool') {
+    const i = WHEEL_TOOLS.indexOf(tool);
+    const cur = i >= 0 ? i : 0;
+    selectTool(WHEEL_TOOLS[(cur + (e.deltaY > 0 ? 1 : WHEEL_TOOLS.length - 1)) % WHEEL_TOOLS.length]);
     return;
   }
   if (wheelMode === 'zoom') {
-    if (e.target.closest && e.target.closest('#toolbar, #more-panel, .editing')) return;
+    if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #more-panel, .editing')) return;
     if (!e.deltaY) return;
     const it = zoomItemAt(e);
     if (!it) { showInkBadge('请将鼠标移到要缩放的标注上或附近'); return; }
-    const before = Number.isFinite(it.scale) ? it.scale : 1;
-    const scale = Math.max(0.4, Math.min(2.6, before + (e.deltaY > 0 ? -0.08 : 0.08)));
-    if (scale === before) return;
-    undoStack.push({ op: 'scale', id: it.id, before });
+    const before = clone(it);
+    const prevScale = Number.isFinite(it.scale) ? it.scale : 1;
+    const scale = Math.max(0.4, Math.min(2.6, prevScale + (e.deltaY > 0 ? -0.08 : 0.08)));
+    if (scale === prevScale) return;
     it.scale = scale;
     applyItemTransform(it);
+    // 滚轮单对象缩放不设 mergeKey，严格保持逐级独立撤销（兼容 browser-itemzoom）
+    history.push({ op: 'update', id: it.id, before, after: clone(it) });
+    syncHistoryButtons();
+    if (selectionLayer) selectionLayer.refresh();
     showInkBadge('缩放 ' + Math.round(scale * 100) + '%');
     save();
     return;
@@ -830,62 +1504,51 @@ window.addEventListener('wheel', (e) => {
   inkOpacity = Math.max(0.12, Math.min(1, inkOpacity + (e.deltaY > 0 ? 0.08 : -0.08)));
   applyInk(true);
 }, { passive: false });
-// 鼠标中键:放大镜工具时切放大倍率,其它工具时循环切滚轮模式(preventDefault 挡掉中键自动滚动)
+
 window.addEventListener('mousedown', (e) => {
   if (mode !== 'draw' || e.button !== 1) return;
   e.preventDefault();
   if (tool === 'loupe') cycleLoupeZoom();
   else cycleWheelMode();
 });
-// 橡皮擦圆光标跟随鼠标(不按也跟,让你看清擦除范围)
-window.addEventListener('mousemove', (e) => {
-  if (mode === 'draw' && tool === 'eraser') updateRing(e.clientX, e.clientY);
-});
 
-/* ---------- 工具条 ---------- */
+/* ---------- 工具条、二级属性条与偏好同步 ---------- */
 
-const CURSORS = { note: 'text', eraser: 'cell' };
+const CURSORS = { select: 'default', note: 'text', eraser: 'cell' };
 
-// 把滑动高亮胶囊移到当前工具按钮下方。animate=false 时先关过渡瞬间到位(工具条刚出现,别从角落滑进来)
 function placeInk(animate) {
   const btn = document.querySelector('[data-tool].active');
   const inMore = !!(btn && btn.closest('#more-panel'));
+  const inToolbar = !!(btn && btn.closest('#toolbar'));
   if (moreToggle) moreToggle.classList.toggle('active', inMore);
-  if (!btn || !btn.offsetParent || inMore) { toolInk.style.opacity = '0'; return; }
+  if (!btn || !btn.offsetParent || !inToolbar) { toolInk.style.opacity = '0'; return; }
   if (!animate) toolInk.style.transition = 'none';
   const br = btn.getBoundingClientRect(), tr = toolbar.getBoundingClientRect();
   toolInk.style.width = br.width + 'px';
   toolInk.style.height = br.height + 'px';
   toolInk.style.transform = `translate(${br.left - tr.left}px, ${br.top - tr.top}px)`;
   toolInk.style.opacity = '1';
-  if (!animate) { void toolInk.offsetWidth; toolInk.style.transition = ''; } // 强制回流后恢复过渡
+  if (!animate) { void toolInk.offsetWidth; toolInk.style.transition = ''; }
 }
 
-// 工具条液态进出:始终 display:flex,靠 .shown / .hiding 播 keyframe。
-// 登场每次都重启动画(移除 .shown → 强制回流 → 再加),这样"再次进入 / 截图复原"也能重播那记弹入。
 let hideTimer = null;
 function showToolbar() {
   clearTimeout(hideTimer);
   toolbar.classList.remove('hiding', 'shown');
-  void toolbar.offsetWidth;           // 强制回流,让下一次 add('shown') 重新触发入场动画
+  void toolbar.offsetWidth;
   toolbar.classList.add('shown');
 }
 function hideToolbar() {
-  if (!toolbar.classList.contains('shown')) return; // 本来就没显示,不用退场
+  if (!toolbar.classList.contains('shown')) return;
   closeMorePanel();
   toolbar.classList.remove('shown');
-  toolbar.classList.add('hiding');    // 播收拢淡出
-  // 退场动画放完就摘掉 .hiding,让工具条回落到"无 class 的隐藏基态"(opacity:0 + visibility:hidden +
-  // pointer-events:none)—— 不靠 animation fill-mode 停在末帧(那在窗口不可见/被限帧时不可靠)。兜底 timeout
-  // 保证即使 animationend 没来(reduced-motion/限帧)也一定回落。
+  toolbar.classList.add('hiding');
   clearTimeout(hideTimer);
   const done = () => { clearTimeout(hideTimer); toolbar.removeEventListener('animationend', done); toolbar.classList.remove('hiding'); };
   toolbar.addEventListener('animationend', done);
   hideTimer = setTimeout(done, 340);
 }
 
-// 登场动画期间 transform 只做 scale/blur(不挤 max-width),offsetLeft/offsetWidth 不受影响,tool-ink
-// 不会再被量错飘成"白椭圆"。仍等动画结束再摆高亮(更稳),reduced-motion 关了动画则用兜底 timeout。
 let placeInkTimer = null;
 function placeInkAfterPop() {
   clearTimeout(placeInkTimer);
@@ -896,42 +1559,165 @@ function placeInkAfterPop() {
 }
 
 function selectTool(name) {
+  finishEraserGesture();
   tool = name;
-  if (name !== 'note') clearNoteSelection();
+  if (name !== 'select' && name !== 'note') clearNoteSelection();
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === name));
   svg.style.cursor = CURSORS[name] || 'crosshair';
-  document.body.classList.toggle('tool-note', name === 'note');
-  document.body.classList.toggle('tool-eraser', name === 'eraser'); // 橡皮擦:显示圆形范围光标
-  placeInk(true); // 平滑滑到新工具
+  syncBodyClasses();
+  if (selectionLayer) selectionLayer.refresh();
+  syncSubToolbarFromSelection();
+  placeInk(true);
 }
-toolbar.querySelectorAll('[data-tool]').forEach((btn) => {
+document.querySelectorAll('#toolbar [data-tool], #sub-toolbar [data-tool]').forEach((btn) => {
   btn.addEventListener('click', () => selectTool(btn.dataset.tool));
 });
 
+// 橡皮擦模式 UI 同步与右键快切
+function syncEraserModeUI() {
+  if (!subToolbar) return;
+  subToolbar.querySelectorAll('[data-eraser-mode]').forEach((b) => {
+    b.classList.toggle('active', b.dataset.eraserMode === eraserMode);
+  });
+  const eBtn = document.querySelector('[data-tool="eraser"]');
+  if (eBtn) {
+    eBtn.title = `橡皮 (6) · 当前：${eraserMode === 'precision' ? '精确局部擦除' : '对象整笔擦除'}（右键切换）· 滚轮调大小`;
+  }
+}
+function setEraserMode(nextMode, { persist = true, toast = false } = {}) {
+  const m = nextMode === 'precision' ? 'precision' : 'object';
+  eraserMode = m;
+  syncEraserModeUI();
+  if (persist) ipcRenderer.send('eraser-mode-changed', { mode: m });
+  if (toast) showShotToast(m === 'precision' ? '橡皮模式：精确局部擦除' : '橡皮模式：对象整笔擦除');
+}
+if (subToolbar) {
+  subToolbar.querySelectorAll('[data-eraser-mode]').forEach((b) => {
+    b.addEventListener('click', () => setEraserMode(b.dataset.eraserMode, { persist: true, toast: false }));
+  });
+}
+const eraserToolBtn = document.querySelector('[data-tool="eraser"]');
+if (eraserToolBtn) {
+  eraserToolBtn.addEventListener('contextmenu', (e) => {
+    e.preventDefault(); e.stopPropagation();
+    setEraserMode(eraserMode === 'object' ? 'precision' : 'object', { persist: true, toast: true });
+  });
+}
+
+// 粗细档位与绘图风格 UI 同步（支持修改当前选中对象）
+function syncStyleAndWidthUI(selItem) {
+  if (!subToolbar) return;
+  const activeStyle = (selItem && drawGeom.itemSupportsStyle(selItem))
+    ? drawGeom.effectiveStyle(selItem)
+    : drawStyle;
+  const activeWidth = (selItem && drawGeom.itemSupportsWidth(selItem))
+    ? (drawGeom.presetForItem(selItem) || widthPreset)
+    : widthPreset;
+  subToolbar.querySelectorAll('[data-style]').forEach((b) => b.classList.toggle('active', b.dataset.style === activeStyle));
+  subToolbar.querySelectorAll('[data-width]').forEach((b) => b.classList.toggle('active', b.dataset.width === activeWidth));
+}
+
+function syncSubToolbarFromSelection() {
+  const selItem = getSelectedItem();
+  syncStyleAndWidthUI(selItem);
+  syncEraserModeUI();
+  if (selActionsEl) selActionsEl.classList.toggle('open', !!selItem);
+  if (stepNumCtrlEl) {
+    const isStep = !!(selItem && selItem.type === 'step');
+    stepNumCtrlEl.classList.toggle('open', isStep);
+    if (isStep && stepNumInput && document.activeElement !== stepNumInput) {
+      stepNumInput.value = String(selItem.number || 1);
+    }
+  }
+}
+
+function setWidthPreset(preset) {
+  if (!drawGeom.WIDTH_PRESETS[preset]) return;
+  widthPreset = preset;
+  const selItem = getSelectedItem();
+  if (selItem && drawGeom.itemSupportsWidth(selItem)) {
+    const before = clone(selItem);
+    const val = drawGeom.widthForPreset(preset, selItem.type);
+    let changed = false;
+    if (selItem.type === 'note') {
+      if (selItem.size !== val) { selItem.size = val; changed = true; }
+    } else if (selItem.type === 'step') {
+      if (selItem.radius !== val) { selItem.radius = val; changed = true; }
+    } else {
+      if (selItem.strokeWidth !== val) { selItem.strokeWidth = val; changed = true; }
+    }
+    if (changed) {
+      updateItemDom(selItem);
+      history.push({ op: 'update', id: selItem.id, before, after: clone(selItem) });
+      syncHistoryButtons();
+      if (selectionLayer) selectionLayer.refresh();
+      save();
+    }
+  }
+  syncStyleAndWidthUI(selItem);
+}
+
+function setDrawStyle(nextStyle, { persist = true, applyToSelected = true } = {}) {
+  const st = nextStyle === 'sketch' ? 'sketch' : 'clean';
+  drawStyle = st;
+  if (persist) ipcRenderer.send('draw-style-changed', { style: st });
+
+  const selItem = applyToSelected ? getSelectedItem() : null;
+  if (selItem && drawGeom.itemSupportsStyle(selItem)) {
+    const prevStyle = drawGeom.effectiveStyle(selItem);
+    if (prevStyle !== st) {
+      const before = clone(selItem);
+      selItem.style = st;
+      if (selItem.type === 'note') {
+        selItem.rot = st === 'clean' ? 0 : (selItem.rot || ((selItem.id % 2 === 0 ? 1 : -1) * 1.8));
+      } else if (st === 'sketch' && !selItem.seed) {
+        selItem.seed = (Math.random() * 1e9) | 0;
+      }
+      updateItemDom(selItem);
+      history.push({ op: 'update', id: selItem.id, before, after: clone(selItem) });
+      syncHistoryButtons();
+      if (selectionLayer) selectionLayer.refresh();
+      save();
+    }
+  }
+  syncStyleAndWidthUI(getSelectedItem());
+}
+
+if (subToolbar) {
+  subToolbar.querySelectorAll('[data-width]').forEach((b) => {
+    b.addEventListener('click', () => setWidthPreset(b.dataset.width));
+  });
+  subToolbar.querySelectorAll('[data-style]').forEach((b) => {
+    b.addEventListener('click', () => setDrawStyle(b.dataset.style, { persist: true, applyToSelected: true }));
+  });
+}
+
+/* ---------- 调色板与吸管 ---------- */
+
 const colorsBox = document.getElementById('colors');
-// 选中某个颜色(命名色块传色名,吸管自定义色块传 hex);渲染时 COLORS[值]||值,所以 hex 也能直接用
 function selectColorEl(el, value) {
   color = value;
   document.body.style.setProperty('--accent', COLORS[value] || value);
   colorsBox.querySelectorAll('.swatch').forEach((s) => s.classList.toggle('active', s === el));
-  // 若正选中某个便签,顺手把它改成这个颜色
-  if (activeNote) {
-    activeNote.color = value;
-    const d = notesLayer.querySelector(`[data-id="${activeNote.id}"]`);
-    if (d) d.style.color = COLORS[value] || value;
+  const selItem = getSelectedItem();
+  if (selItem && drawGeom.itemSupportsColor(selItem) && selItem.color !== value) {
+    const before = clone(selItem);
+    selItem.color = value;
+    updateItemDom(selItem);
+    history.push({ op: 'update', id: selItem.id, before, after: clone(selItem) });
+    syncHistoryButtons();
+    if (selectionLayer) selectionLayer.refresh();
     save();
   }
 }
 for (const name of Object.keys(COLORS)) {
   const s = document.createElement('span');
-  // 白色块在深色工具条上几乎"隐身",给它一圈内描边看得出边界(浅色块通用)
   s.className = 'swatch' + (name === color ? ' active' : '') + (name === 'white' ? ' light' : '');
   s.style.background = COLORS[name];
   s.title = name;
   s.addEventListener('click', () => selectColorEl(s, name));
   colorsBox.appendChild(s);
 }
-// 吸管取到的颜色专用色块:取到色才出现,点它可回到该色。始终排在命名色块末尾。
 const customSwatch = document.createElement('span');
 customSwatch.className = 'swatch custom';
 customSwatch.style.display = 'none';
@@ -939,8 +1725,6 @@ customSwatch.addEventListener('click', () => { if (customSwatch.dataset.hex) sel
 colorsBox.appendChild(customSwatch);
 document.body.style.setProperty('--accent', COLORS[color]);
 
-// —— 屏幕取色(吸管)—— 用 Chromium 原生 EyeDropper 全屏取色,取到的 hex 直接当画笔色。
-// 取色期间通知主进程挂起追踪循环(picking 守卫),免得焦点一走浮层被判"离开前台"而退出画笔/隐藏。
 const eyedropperBtn = document.getElementById('eyedropper');
 function setPickedColor(hex) {
   hex = String(hex).toUpperCase();
@@ -958,29 +1742,37 @@ async function pickScreenColor() {
     const res = await new window.EyeDropper().open();
     if (res && res.sRGBHex) { setPickedColor(res.sRGBHex); showShotToast('🎨 已取色 ' + res.sRGBHex.toUpperCase() + ' · 已设为画笔颜色'); }
   } catch (_) {
-    /* 用户按 Esc 取消 —— 静默,不弹提示 */
+    /* 取消静默 */
   } finally {
     ipcRenderer.send('eyedropper-active', false);
   }
 }
 if (eyedropperBtn) eyedropperBtn.addEventListener('click', pickScreenColor);
 
-document.getElementById('undo').addEventListener('click', undo);
+if (undoBtn) undoBtn.addEventListener('click', undo);
+if (redoBtn) redoBtn.addEventListener('click', redo);
 document.getElementById('clear').addEventListener('click', () => {
+  finishEraserGesture();
   if (!items.length) return;
-  items = []; undoStack = [];
-  renderAll(); save();
-  // 图片贴图清空仅清矢量涂鸦保留底图，350ms 防抖后同步刷新纯净底图缩略图
+  const snapshot = clone(items);
+  items = [];
+  selectedId = null;
+  if (selectionLayer) selectionLayer.clear();
+  history.push({ op: 'clear', items: snapshot });
+  renderAll();
+  save();
   if (surfaceKind === 'image' && boardShell && typeof boardShell.scheduleThumbRefresh === 'function') {
     boardShell.scheduleThumbRefresh(350);
   }
 });
-document.getElementById('done').addEventListener('click', () => ipcRenderer.send('exit-draw'));
+document.getElementById('done').addEventListener('click', () => {
+  finishEraserGesture();
+  ipcRenderer.send('exit-draw');
+});
 document.getElementById('chip').addEventListener('click', () => ipcRenderer.send('enter-draw'));
 
 /* ---------- 截图当前窗口(含标注) ---------- */
-// 点 📷:先把工具条/描边/提示牌藏掉(加 body.shooting),等这次隐藏真的合成到屏幕上,再让主进程抓
-// 目标窗口那块屏幕 —— 抓的是屏幕像素,窗口内容 + 我们的标注天然叠好。抓完复原并提示。
+
 const shotBtn = document.getElementById('shot');
 const shotToast = document.getElementById('shot-toast');
 let shotToastTimer = null;
@@ -992,19 +1784,16 @@ function showShotToast(text) {
   shotToastTimer = setTimeout(() => shotToast.classList.remove('show'), 2600);
 }
 let shotFailSafe = null;
-// 截图结束把工具条放回来:重放登场动画(胶囊"啵"地弹回来,不生硬冒出),并按登场流程延后摆高亮
 function restoreToolbar(toast) {
   clearTimeout(shotFailSafe);
   document.body.classList.remove('shooting');
   if (mode === 'draw') {
-    showToolbar();                 // 截图期间是硬藏的,回来给它"再凝结"一次(重播液态弹入)
+    showToolbar();
     toolInk.style.opacity = '0';
     placeInkAfterPop();
   }
   if (toast) showShotToast(toast);
 }
-// 框选区域截图:右键 📷 进入框选模式,框一块 → 只截那块(含标注)。复用截图那套隐藏/兜底/提示。
-let regionShotArm = false;
 function requestRegionShot(region) {
   if (document.body.classList.contains('shooting')) return;
   document.body.classList.add('shooting');
@@ -1014,28 +1803,26 @@ function requestRegionShot(region) {
 }
 if (shotBtn) {
   shotBtn.addEventListener('click', () => {
-    if (mode !== 'draw' || document.body.classList.contains('shooting')) return; // 防连点
+    if (mode !== 'draw' || document.body.classList.contains('shooting')) return;
     if (isPinSurface() && boardShell) {
       commitEditingNotes();
       void boardShell.exportBoard('copy-and-save');
       return;
     }
     document.body.classList.add('shooting');
-    // 兜底:主进程万一没回话(异常/被杀),2.5s 后也把工具条放回来,绝不让胶囊回不来
     clearTimeout(shotFailSafe);
     shotFailSafe = setTimeout(() => {
       if (document.body.classList.contains('shooting')) restoreToolbar('截图没有响应,请重试');
     }, 2500);
-    // 双 rAF + 一点延时:确保"隐藏工具条"已经画到屏幕上,抓屏里才不会带上工具条自己
     requestAnimationFrame(() => requestAnimationFrame(() => {
       setTimeout(() => ipcRenderer.send('capture-window'), 60);
     }));
   });
-  // 右键 📷:进入框选截图模式(下一次在画布上拖框 = 只截那块)
   shotBtn.addEventListener('contextmenu', (e) => {
     e.preventDefault();
     if (mode !== 'draw' || document.body.classList.contains('shooting')) return;
     regionShotArm = true;
+    syncBodyClasses();
     svg.style.cursor = 'crosshair';
     showShotToast('框选要截图的区域(松手即截)');
   });
@@ -1044,16 +1831,14 @@ ipcRenderer.on('capture-result', (e, res) => {
   restoreToolbar(res && res.ok ? '📷 已复制到剪贴板 · 已存到「图片\\Window Annotator」' : ('截图失败' + (res && res.error ? ':' + res.error : '')));
 });
 
-/* ---------- 放大镜:框一块 → 抓那一刻的放大快照 → 放一枚可拖的镜片 ---------- */
-// 和截图同款流程:先藏工具条/框选框(body.shooting),等隐藏真的上屏,再让主进程抓那块屏幕并放大回传。
-// 放大镜倍率:2× / 3× / 4× —— 放大镜工具选中时,鼠标中键循环切换(新建的放大镜用当前倍率)
+/* ---------- 放大镜 ---------- */
+
 const LOUPE_ZOOMS = [2, 3, 4];
 let loupeZoom = 2;
 function cycleLoupeZoom() {
   loupeZoom = LOUPE_ZOOMS[(LOUPE_ZOOMS.indexOf(loupeZoom) + 1) % LOUPE_ZOOMS.length];
   showShotToast('放大镜倍率:' + loupeZoom + '×');
 }
-// 放大镜形状:'rect' | 'circle' —— 右键放大镜工具按钮切换,新建的放大镜用当前形状
 let loupeShape = 'rect';
 (function () {
   const btn = document.querySelector('[data-tool="loupe"]');
@@ -1067,7 +1852,7 @@ let loupeShape = 'rect';
   upd();
 })();
 
-/* ---------- 窄窗口分级收缩 ---------- */
+/* ---------- 窄窗口分级收缩（断点 860 / 595 / 355，全宽零溢出） ---------- */
 
 const compactNodes = [
   document.querySelector('[data-tool="ruler"]'),
@@ -1075,6 +1860,7 @@ const compactNodes = [
   colorsBox,
   eyedropperBtn,
   shotBtn,
+  redoBtn,
   document.getElementById('clear'),
 ].filter(Boolean);
 const compactHomes = compactNodes.map((node) => {
@@ -1082,6 +1868,9 @@ const compactHomes = compactNodes.map((node) => {
   node.parentNode.insertBefore(anchor, node);
   return { node, anchor };
 });
+// 独立白板/贴图在 tiny 档额外将 wheel-mode 收入 more-panel，给 #board-close 留出宽裕空间
+const wheelModeAnchor = wheelModeBtn ? document.createComment('compact-home:wheel-mode') : null;
+if (wheelModeBtn && wheelModeAnchor) wheelModeBtn.parentNode.insertBefore(wheelModeAnchor, wheelModeBtn);
 
 function closeMorePanel() {
   if (!morePanel || !moreToggle) return;
@@ -1090,21 +1879,26 @@ function closeMorePanel() {
   moreToggle.setAttribute('aria-expanded', 'false');
 }
 
-function moveCompactNodes(intoPanel) {
+function moveCompactNodes(intoPanel, moveWheelMode) {
   if (!morePanel) return;
   if (intoPanel) {
     compactHomes.forEach(({ node }) => morePanel.appendChild(node));
   } else {
     compactHomes.forEach(({ node, anchor }) => anchor.parentNode.insertBefore(node, anchor.nextSibling));
   }
+  if (wheelModeBtn && wheelModeAnchor) {
+    if (moveWheelMode) morePanel.appendChild(wheelModeBtn);
+    else wheelModeAnchor.parentNode.insertBefore(wheelModeBtn, wheelModeAnchor.nextSibling);
+  }
 }
 
 function applyToolbarTier() {
   const width = window.innerWidth;
-  const tier = width >= 720 ? 'wide' : width >= 520 ? 'medium' : width >= 340 ? 'narrow' : 'tiny';
+  const tier = width >= 860 ? 'wide' : width >= 595 ? 'medium' : width >= 355 ? 'narrow' : 'tiny';
   const compact = tier === 'narrow' || tier === 'tiny';
+  const moveWheel = tier === 'tiny' && isPinSurface();
   document.body.dataset.toolbarTier = tier;
-  moveCompactNodes(compact);
+  moveCompactNodes(compact, moveWheel);
   if (!compact) closeMorePanel();
   requestAnimationFrame(() => placeInk(false));
 }
@@ -1134,7 +1928,7 @@ function requestLoupe(region) {
   document.body.classList.add('shooting');
   clearTimeout(loupeFailSafe);
   loupeFailSafe = setTimeout(() => { if (document.body.classList.contains('shooting')) restoreToolbar('放大镜没有响应,请重试'); }, 4000);
-  requestAnimationFrame(() => { setTimeout(() => ipcRenderer.send('capture-loupe', region), 40); }); // 一帧确保工具条已隐藏上屏,即抓
+  requestAnimationFrame(() => { setTimeout(() => ipcRenderer.send('capture-loupe', region), 40); });
 }
 ipcRenderer.on('loupe-result', (e, res) => {
   clearTimeout(loupeFailSafe);
@@ -1152,16 +1946,20 @@ function ensureBoardShell() {
   if (boardShell || !window.WABoardShell) return boardShell;
   boardShell = window.WABoardShell.create({
     ipcRenderer,
-    getState: () => ({ mode, items, colors: COLORS, hlLayer, inkLayer }),
+    getState: () => ({ mode, items, colors: COLORS, hlLayer, inkLayer, stampAssets: stampAssetMap }),
     onCommitShift: (dx, dy) => shiftAllItems(dx, dy),
     onForceFlush: () => {
+      finishEraserGesture();
       commitEditingNotes();
       clearTimeout(saveTimer);
       return persistableItems();
     },
     onShowToast: (text) => showShotToast(text),
     onRestoreToolbar: (toast) => restoreToolbar(toast),
-    onZoomChanged: (z) => { boardZoom = z || 1; },
+    onZoomChanged: (z) => {
+      boardZoom = z || 1;
+      if (selectionLayer) selectionLayer.refresh();
+    },
   });
   return boardShell;
 }
@@ -1169,20 +1967,37 @@ function ensureBoardShell() {
 function updateChipTitle(annotateKey) {
   const chip = document.getElementById('chip');
   if (!chip) return;
-  if (surfaceKind === 'image') {
-    chip.title = '进入涂鸦模式（或双击贴图）';
-  } else if (surfaceKind === 'board') {
-    chip.title = '进入涂鸦模式（或双击白板）';
-  } else {
-    chip.title = annotateKey ? `标注这个窗口 (${annotateKey})` : '标注这个窗口';
-  }
+  if (surfaceKind === 'image') chip.title = '进入涂鸦模式（或双击贴图）';
+  else if (surfaceKind === 'board') chip.title = '进入涂鸦模式（或双击白板）';
+  else chip.title = annotateKey ? `标注这个窗口 (${annotateKey})` : '标注这个窗口';
 }
 
 ipcRenderer.on('init', (e, data) => {
   data = data || {};
+  initSeq++;
+  pendingPasteReq = null;
+  finishEraserGesture();
+  history.reset();
+  selectedId = null;
+  if (selectionLayer) selectionLayer.clear();
+  editingNote = false;
+  regionShotArm = false;
+
   surfaceKind = (data.surfaceKind === 'board' || data.surfaceKind === 'image') ? data.surfaceKind : 'window';
   document.body.dataset.surface = surfaceKind;
-  items = data.items || [];
+  if (data.drawStyle === 'clean' || data.drawStyle === 'sketch') drawStyle = data.drawStyle;
+  else drawStyle = 'clean';
+  if (data.eraserMode === 'object' || data.eraserMode === 'precision') eraserMode = data.eraserMode;
+  else eraserMode = 'object';
+
+  stampAssetMap.clear();
+  if (data.itemAssets && typeof data.itemAssets === 'object') {
+    for (const [k, v] of Object.entries(data.itemAssets)) {
+      if (k && typeof v === 'string') stampAssetMap.set(k, v);
+    }
+  }
+
+  items = Array.isArray(data.items) ? data.items : [];
   nextId = items.reduce((m, it) => Math.max(m, Number(it.id) || 0), 0) + 1;
   document.getElementById('app-name').textContent = data.appName || '';
   liveRegions = []; easedOff.clear();
@@ -1209,6 +2024,7 @@ ipcRenderer.on('init', (e, data) => {
     boardZoom = 1;
   }
   updateChipTitle(data.annotateKey);
+  applyToolbarTier(); // 按更新后的 surfaceKind 重排响应式断点（确保 <355px 小贴图首载即收敛）
   renderAll();
 });
 
@@ -1216,36 +2032,55 @@ ipcRenderer.on('hotkey-updated', (e, data) => {
   if (data && typeof data.annotateKey === 'string') updateChipTitle(data.annotateKey);
 });
 
+ipcRenderer.on('draw-style-updated', (_e, data) => {
+  if (data && (data.style === 'clean' || data.style === 'sketch')) {
+    drawStyle = data.style;
+    syncStyleAndWidthUI(getSelectedItem());
+  }
+});
+
+ipcRenderer.on('eraser-mode-updated', (_e, data) => {
+  if (data && (data.mode === 'object' || data.mode === 'precision')) {
+    eraserMode = data.mode;
+    syncEraserModeUI();
+  }
+});
+
 ipcRenderer.on('mode', (e, m) => {
   mode = m;
-  if (m === 'view') commitEditingNotes();
-  document.body.className = m + (items.length ? ' has-items' : '') + (tool === 'note' ? ' tool-note' : '');
-  inkOpacity = 1; applyInk(false); // 透明度是临时查看效果;单条标注的大小保留在存档里
-  if (m === 'view' && drawing) drawing = null;
-  if (m === 'view') clearNoteSelection();
+  if (m === 'view') {
+    finishEraserGesture();
+    commitEditingNotes();
+    regionShotArm = false;
+    if (drawing) {
+      if (drawing.band) drawing.band.remove();
+      if (drawing.el) drawing.el.remove();
+      drawing = null;
+    }
+    clearNoteSelection();
+  }
+  syncBodyClasses();
+  inkOpacity = 1; applyInk(false);
   if (m !== 'view') { clearTimeout(bindPendingTimer); clearTimeout(bindHideTimer); bindBadge.classList.remove('show'); }
   if (m === 'draw') {
-    showToolbar();                 // 播液态弹入(由虚到实 + 轻微回弹)
-    snapRegions(); // 进画笔模式先把缓动吸附到位,画笔坐标才不会错位
-    toolInk.style.opacity = '0';   // 先藏高亮,等登场动画结束再摆好淡入
-    placeInkAfterPop();            // 等登场动画结束,把高亮摆到当前工具下并淡入
+    showToolbar();
+    snapRegions();
+    toolInk.style.opacity = '0';
+    placeInkAfterPop();
+    syncSubToolbarFromSelection();
   } else {
-    hideToolbar();                 // 播液态退场(收拢淡出)
+    hideToolbar();
   }
   if (boardShell) boardShell.onModeChanged(m);
 });
 
-// 多区跟随:主进程每帧发来当前所有可滚动区(浮层本地 DIP + 各自内容位移),查看模式下每条标注
-// 按它落笔所在那块区缓动平移。绝对量、自我校正、不漂移;读不到时主进程发空数组,标注钉在窗口上。
 ipcRenderer.on('regions', (e, list) => {
   if (mode !== 'view' || isPinSurface()) return;
   liveRegions = list || [];
-  for (const k of [...easedOff.keys()]) if (!liveRegions.some((r) => r.key === k)) easedOff.delete(k); // 清消失区的残留
+  for (const k of [...easedOff.keys()]) if (!liveRegions.some((r) => r.key === k)) easedOff.delete(k);
   if (!regionRAF) regionRAF = requestAnimationFrame(easeRegions);
 });
 
-// 绑定状态牌:主进程算好"跟随滚动中 / 只钉在窗口上"发过来,查看模式下短暂亮一下再淡出。
-// 刚切回窗口那一下,读取器还没锁定会误报一次"读不到",所以 window 状态延后 1.2s 再显示,躲开这个抖动。
 let bindHideTimer = null, bindPendingTimer = null;
 function showBind(state) {
   if (isPinSurface()) return;
@@ -1262,7 +2097,6 @@ ipcRenderer.on('bind-state', (e, state) => {
   else bindPendingTimer = setTimeout(() => { if (mode === 'view') showBind('window'); }, 1200);
 });
 
-// 查看模式:整窗穿透,但悬停到 ✎ 小按钮时临时接住鼠标（仅 window 模式，白板模式由右键菜单显式控制穿透）
 let ignoring = true;
 window.addEventListener('mousemove', (e) => {
   if (mode !== 'view' || surfaceKind !== 'window') return;
@@ -1272,3 +2106,7 @@ window.addEventListener('mousemove', (e) => {
     ipcRenderer.send('set-ignore', !over);
   }
 });
+
+// 初始化二级属性条基态
+syncSubToolbarFromSelection();
+syncHistoryButtons();

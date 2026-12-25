@@ -35,6 +35,8 @@ function createPinManager({
   onStateChanged,
   onResumeVisibility,
   isGlobalHidden,
+  getDrawStyle,
+  getEraserMode,
 } = {}) {
   const boards = new Map(); // id -> boardState
   const pendingFlushes = new Map(); // requestId -> { resolve, timer }
@@ -257,10 +259,16 @@ function createPinManager({
     win.webContents.on('did-finish-load', () => {
       if (win.isDestroyed()) return;
       b.ready = true;
+      const drawStyle = typeof getDrawStyle === 'function' ? getDrawStyle() : 'clean';
+      const eraserMode = typeof getEraserMode === 'function' ? getEraserMode() : 'object';
+      const itemAssets = typeof canvasStore.loadItemAssets === 'function' ? canvasStore.loadItemAssets(b.items) : {};
       win.webContents.send('init', {
         surfaceKind: b.kind,
         boardId: b.id,
         items: b.items,
+        itemAssets,
+        drawStyle,
+        eraserMode,
         canvasSize: b.canvasSize,
         zoom: b.zoom,
         opacity: b.opacity,
@@ -1036,6 +1044,23 @@ function createPinManager({
     }
   }
 
+  function broadcast(channel, payload) {
+    for (const b of boards.values()) {
+      if (b.win && !b.win.isDestroyed() && b.ready) {
+        try { b.win.webContents.send(channel, payload); } catch { /* 忽略 */ }
+      }
+    }
+  }
+
+  function getReferencedItemAssets() {
+    const refs = new Set();
+    if (typeof canvasStore.extractItemAssetFiles !== 'function') return refs;
+    for (const b of boards.values()) {
+      for (const rel of canvasStore.extractItemAssetFiles(b.items)) refs.add(rel);
+    }
+    return refs;
+  }
+
   return {
     boards,
     createBoard,
@@ -1046,6 +1071,8 @@ function createPinManager({
     restorePinnedBoards: restorePinnedCanvases,
     restorePinnedCanvases,
     getVisibleNonClickThroughHwnds,
+    broadcast,
+    getReferencedItemAssets,
     findBySender,
     findByHwnd,
     setMode,
