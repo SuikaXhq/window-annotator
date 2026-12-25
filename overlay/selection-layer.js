@@ -104,6 +104,43 @@
         c.setAttribute('stroke-width', String(1.6 / z));
         svgEl.appendChild(c);
       }
+
+      // 选中元素右上角外侧「圆圈红叉」快捷删除按钮
+      if (spec.deleteBtn) {
+        const dx = spec.deleteBtn.x;
+        const dyBtn = spec.deleteBtn.y;
+        const rDel = 9 / z;
+        const arm = 3.5 / z;
+        const g = document.createElementNS(SVG_NS, 'g');
+        g.setAttribute('class', 'sel-delete');
+        g.dataset.action = 'delete';
+        const bg = document.createElementNS(SVG_NS, 'circle');
+        bg.setAttribute('class', 'sel-delete-bg');
+        bg.setAttribute('cx', String(dx));
+        bg.setAttribute('cy', String(dyBtn));
+        bg.setAttribute('r', String(rDel));
+        bg.setAttribute('fill', '#e5484d');
+        bg.setAttribute('stroke', '#ffffff');
+        bg.setAttribute('stroke-width', String(1.5 / z));
+        const xMark = document.createElementNS(SVG_NS, 'path');
+        xMark.setAttribute('class', 'sel-delete-x');
+        xMark.setAttribute('d', `M${dx - arm} ${dyBtn - arm} L${dx + arm} ${dyBtn + arm} M${dx + arm} ${dyBtn - arm} L${dx - arm} ${dyBtn + arm}`);
+        xMark.setAttribute('stroke', '#ffffff');
+        xMark.setAttribute('stroke-width', String(1.8 / z));
+        xMark.setAttribute('stroke-linecap', 'round');
+        xMark.setAttribute('fill', 'none');
+        g.appendChild(bg);
+        g.appendChild(xMark);
+        svgEl.appendChild(g);
+      }
+    }
+
+    function hitDeleteBtn(item, pt) {
+      if (!item) return false;
+      const spec = geom.getSelectionSpec(item, hitOpts());
+      if (!spec || !spec.deleteBtn) return false;
+      const rHit = 11 / getZoom();
+      return Math.hypot(pt[0] - spec.deleteBtn.x, pt[1] - spec.deleteBtn.y) <= rHit;
     }
 
     function hitHandle(item, pt) {
@@ -187,8 +224,16 @@
         if (host.isSpaceDragging && host.isSpaceDragging()) return;
         const pt = host.toCanvasPt(e.clientX, e.clientY);
 
-        // 1) 优先检查当前选中对象的控制柄
+        // 0) 最优先检测右上角圆圈红叉删除按钮
         const curItem = findItem(selectedId);
+        if (curItem && hitDeleteBtn(curItem, pt)) {
+          e.stopPropagation();
+          e.preventDefault();
+          if (typeof host.onDeleteSelected === 'function') host.onDeleteSelected(curItem.id);
+          return;
+        }
+
+        // 1) 优先检查当前选中对象的控制柄
         const h = hitHandle(curItem, pt);
         if (curItem && h) {
           e.stopPropagation();
@@ -286,11 +331,18 @@
         return;
       }
 
-      // 非拖拽态：select 工具下根据悬停位置动态更新指针光标
+      // 非拖拽态：select 工具下根据悬停位置动态更新指针光标与红叉高亮
       if (host.getTool() !== 'select' || !svgEl) return;
       if (host.isSpaceDragging && host.isSpaceDragging()) return;
       const pt = host.toCanvasPt(e.clientX, e.clientY);
       const curItem = findItem(selectedId);
+      const delGroup = svgEl.querySelector('.sel-delete');
+      const overDel = !!(curItem && hitDeleteBtn(curItem, pt));
+      if (delGroup) delGroup.classList.toggle('hover', overDel);
+      if (overDel) {
+        svgEl.style.cursor = 'pointer';
+        return;
+      }
       const h = hitHandle(curItem, pt);
       if (h) {
         svgEl.style.cursor = h.cursor || 'pointer';
