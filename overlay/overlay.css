@@ -2,14 +2,44 @@
 html, body { width: 100%; height: 100%; background: transparent; overflow: hidden; }
 
 #board-surface, #board-stage { position: fixed; inset: 0; width: 100%; height: 100%; }
+#stamps { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; }
 #canvas { position: fixed; inset: 0; width: 100%; height: 100%; }
-body.view #canvas { pointer-events: none; }
+#selection-svg { position: fixed; inset: 0; width: 100%; height: 100%; pointer-events: none; overflow: visible; }
+body.view #canvas, body.view #selection-svg { pointer-events: none; }
 body.draw #canvas { cursor: crosshair; }
 
 #canvas path { fill: none; stroke-linecap: round; stroke-linejoin: round; }
+#canvas .arrow-shaft { stroke-linecap: butt; }
+#canvas .rect-clean { stroke-linejoin: miter; }
 #hl-layer path { stroke-linecap: butt; opacity: .38; mix-blend-mode: multiply; }
 body.draw #canvas [data-id] { pointer-events: stroke; }
+body.draw #canvas .arrow-head,
+body.draw #canvas .step-item,
+body.draw #canvas .step-item * { pointer-events: all; }
 body.draw #canvas [data-id]:hover { filter: drop-shadow(0 0 2px rgba(0,0,0,.45)); }
+
+/* 选择与橡皮工具下的指针事件接管与防冲突规则 */
+body.draw.tool-select #selection-svg { pointer-events: auto; }
+body.draw.tool-select.editing-note #selection-svg,
+body.draw.tool-select.region-shot-armed #selection-svg { pointer-events: none; }
+body.draw.tool-select .note:not(.editing),
+body.draw.tool-select .loupe,
+body.draw.tool-eraser .note,
+body.draw.tool-eraser .loupe { pointer-events: none; }
+body.draw.tool-select .note.sel { background: transparent; outline: none; }
+
+/* 画布内粘贴图片贴片（位于 SVG 涂鸦层之下，支持在其上直接涂鸦标注） */
+.stamp {
+  position: absolute; pointer-events: none; overflow: hidden;
+  transform-origin: center center;
+}
+.stamp img { width: 100%; height: 100%; display: block; object-fit: fill; pointer-events: none; user-select: none; }
+.stamp.missing {
+  display: flex; align-items: center; justify-content: center;
+  border: 1.5px dashed rgba(113,113,122,.72); border-radius: 6px;
+  background: rgba(244,244,245,.82); color: #52525b;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif; font-size: 12px;
+}
 
 /* 橡皮擦圆形范围光标:一个跟随鼠标的圆圈,圈内碰到的标注都会被擦掉;滚轮改半径。
    白圈 + 内外深描边,深色/浅色内容上都看得清;鼠标穿透不挡擦除。 */
@@ -45,12 +75,15 @@ body.draw .loupe:active { cursor: grabbing; }
 body.shooting .loupe-band { display: none; }
 .note {
   position: absolute; pointer-events: none; max-width: 340px; min-width: 24px;
-  font-family: 'Ink Free', 'Segoe Print', cursive;
+  font-family: 'Ink Free', 'Segoe Print', 'Microsoft YaHei', cursive;
   font-size: 19px; line-height: 1.3; font-weight: 600;
   white-space: pre-wrap; word-break: break-word;
   padding: 2px 6px; border-radius: 4px; outline: none;
   text-shadow: 0 1px 0 rgba(255,255,255,.55), 0 -1px 0 rgba(255,255,255,.55),
                1px 0 0 rgba(255,255,255,.55), -1px 0 0 rgba(255,255,255,.55);
+}
+.note.style-clean {
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
 }
 body.draw .note { pointer-events: auto; cursor: grab; }
 body.draw .note:hover { background: rgba(255,255,255,.35); }
@@ -100,9 +133,9 @@ body.draw #chip { display: none; }
 body.draw #bind-badge { display: none; }       /* 画笔模式不谈跟随,不显示 */
 @media (prefers-reduced-motion: reduce) { #bind-badge { transition: opacity .28s ease; } }
 
-/* 透明度提示牌:画笔模式滚轮调标注透明度时,顶部工具条下方短暂显示"标注 60%" */
+/* 透明度提示牌:画笔模式滚轮调标注透明度时,顶部二级工具条下方短暂显示"标注 60%" */
 #ink-badge {
-  position: fixed; top: 54px; left: 50%; transform: translateX(-50%);
+  position: fixed; top: 96px; left: 50%; transform: translateX(-50%);
   pointer-events: none; z-index: 6;
   padding: 4px 11px; border-radius: 999px;
   font-family: 'Segoe UI', system-ui, sans-serif; font-size: 11.5px; line-height: 1;
@@ -125,8 +158,10 @@ body.view #ink-badge { display: none; }        /* 查看模式不调透明度,�
 }
 #shot-toast.show { opacity: 1; transform: translateX(-50%) translateY(0); }
 
-/* 截图那一下:把工具条/描边/提示牌全部硬藏(别进画面),抓完由 restoreToolbar 重播液态弹入复原 */
+/* 截图那一下:把工具条/二级条/选框/描边/提示牌全部硬藏(别进画面),抓完由 restoreToolbar 重播液态弹入复原 */
 body.shooting #toolbar,
+body.shooting #sub-toolbar,
+body.shooting #selection-svg,
 body.shooting #more-panel,
 body.shooting #frame,
 body.shooting #chip,
@@ -139,7 +174,7 @@ body.shooting #board-hud { visibility: hidden !important; }
    始终 display:flex,进出由 .shown / .hiding 播 keyframe(见下);静止(view)时落在隐藏态。 */
 #toolbar {
   position: fixed; top: 10px; left: 50%; z-index: 18;
-  display: flex; align-items: center; gap: 3px; overflow: hidden;
+  display: flex; align-items: center; gap: 2px; overflow: hidden;
   border-radius: 999px; padding: 5px 10px;
   font-family: 'Segoe UI', system-ui, sans-serif;
   background:
@@ -160,9 +195,83 @@ body.shooting #board-hud { visibility: hidden !important; }
   opacity: 0; visibility: hidden; pointer-events: none;
   transform: translateX(-50%) scaleX(.62) scaleY(.8);
 }
+
+/* 二级属性条：紧贴主条下方独立胶囊，仅涂鸦态可见，不影响主条宽度与窗口查看态穿透 */
+#sub-toolbar {
+  position: fixed; top: 58px; left: 50%; z-index: 17;
+  display: inline-flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 5px;
+  max-width: calc(100vw - 12px);
+  padding: 4px 9px; border-radius: 16px;
+  font-family: 'Segoe UI', 'Microsoft YaHei', system-ui, sans-serif;
+  background: linear-gradient(180deg, rgba(44,44,50,.88), rgba(20,20,24,.94));
+  border: 1px solid rgba(255,255,255,.12);
+  -webkit-backdrop-filter: blur(14px) saturate(1.4);
+  backdrop-filter: blur(14px) saturate(1.4);
+  box-shadow: 0 8px 24px rgba(0,0,0,.34), inset 0 1px .5px rgba(255,255,255,.32);
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translateX(-50%) translateY(-4px) scale(.97);
+  transition: opacity .16s ease, transform .18s cubic-bezier(.22,1,.36,1), visibility 0s linear .18s;
+}
+body.draw #sub-toolbar {
+  opacity: 1; visibility: visible; pointer-events: auto;
+  transform: translateX(-50%) translateY(0) scale(1);
+  transition-delay: 0s;
+}
+body.view #sub-toolbar {
+  opacity: 0; visibility: hidden; pointer-events: none;
+}
+#sub-toolbar .sub-group { display: inline-flex; align-items: center; gap: 3px; }
+#sub-toolbar .sub-sep { width: 1px; height: 15px; background: rgba(255,255,255,.14); margin: 0 2px; }
+#sub-toolbar .sub-btn {
+  border: none; background: transparent; color: rgba(255,255,255,.85);
+  width: 24px; height: 24px; border-radius: 7px; cursor: pointer;
+  font-size: 13px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
+  transition: background .12s ease;
+}
+#sub-toolbar .sub-btn:hover { background: rgba(255,255,255,.14); }
+#sub-toolbar .sub-btn.active { background: rgba(255,255,255,.22); color: #fff; }
+#sub-toolbar .sub-btn.danger:hover { background: rgba(229,72,77,.82); color: #fff; }
+#sub-toolbar .sub-btn svg.ic {
+  width: 15px; height: 15px; display: block; pointer-events: none;
+  fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
+}
+#sub-toolbar .width-btn {
+  border: none; background: transparent; width: 22px; height: 22px; border-radius: 6px; cursor: pointer;
+  display: inline-flex; align-items: center; justify-content: center;
+}
+#sub-toolbar .width-btn:hover { background: rgba(255,255,255,.12); }
+#sub-toolbar .width-btn.active { background: rgba(255,255,255,.22); }
+#sub-toolbar .wdot { display: block; border-radius: 50%; background: rgba(255,255,255,.9); }
+#sub-toolbar .wdot-s { width: 4px; height: 4px; }
+#sub-toolbar .wdot-m { width: 6px; height: 6px; }
+#sub-toolbar .wdot-l { width: 9px; height: 9px; }
+#sub-toolbar .wdot-xl { width: 12px; height: 12px; }
+#sub-toolbar .sub-seg {
+  display: inline-flex; align-items: center; padding: 2px; border-radius: 8px;
+  background: rgba(255,255,255,.08);
+}
+#sub-toolbar .seg-btn {
+  border: none; background: transparent; color: rgba(255,255,255,.72);
+  height: 20px; padding: 0 7px; border-radius: 6px; cursor: pointer;
+  font-size: 11.5px; line-height: 20px; white-space: nowrap;
+}
+#sub-toolbar .seg-btn:hover { color: #fff; }
+#sub-toolbar .seg-btn.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
+#eraser-actions, #sel-actions, #step-num-ctrl { display: none !important; }
+body.draw.tool-eraser #eraser-actions { display: inline-flex !important; }
+#sel-actions.open { display: inline-flex !important; }
+#step-num-ctrl.open { display: inline-flex !important; }
+#step-num-input {
+  width: 32px; height: 22px; border: 1px solid rgba(255,255,255,.2); border-radius: 6px;
+  background: rgba(0,0,0,.35); color: #fff; text-align: center;
+  font-family: 'Segoe UI', system-ui, sans-serif; font-size: 12px; font-weight: 600;
+  outline: none; user-select: text; -webkit-user-select: text;
+}
+#step-num-input:focus { border-color: #2589ff; background: rgba(0,0,0,.55); }
+
 #more-toggle { display: none !important; }
 #more-panel {
-  position: fixed; top: 52px; left: 50%; z-index: 20;
+  position: fixed; top: 58px; left: 50%; z-index: 20;
   display: flex; flex-wrap: wrap; align-items: center; justify-content: center; gap: 6px;
   width: min(360px, calc(100vw - 16px)); padding: 8px 10px;
   border: 1px solid rgba(255,255,255,.13); border-radius: 14px;
@@ -182,7 +291,8 @@ body.shooting #board-hud { visibility: hidden !important; }
   width: 30px; height: 30px; border-radius: 50%; cursor: pointer;
   font-size: 15px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
 }
-#more-panel button:hover, #more-panel button.active { background: rgba(255,255,255,.14); }
+#more-panel button:not(:disabled):hover, #more-panel button.active { background: rgba(255,255,255,.14); }
+#more-panel button:disabled { opacity: .36; cursor: default; }
 #more-panel button svg.ic { width: 17px; height: 17px; display: block; pointer-events: none;
   fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round; }
 #more-panel #colors { display: inline-flex; align-items: center; }
@@ -192,10 +302,11 @@ body[data-toolbar-tier="medium"] #toolbar {
 }
 body[data-toolbar-tier="medium"] #app-name { display: none; }
 body[data-toolbar-tier="medium"] #toolbar .sep { margin-left: 1px; margin-right: 1px; }
-body[data-toolbar-tier="medium"] #toolbar button { width: 27px; height: 27px; }
-body[data-toolbar-tier="medium"] #colors { gap: 3px; padding-left: 1px; padding-right: 1px; }
-body[data-toolbar-tier="medium"] .swatch { width: 14px; height: 14px; }
-body[data-toolbar-tier="medium"] #done { padding-left: 9px; padding-right: 9px; }
+body[data-toolbar-tier="medium"] #toolbar button { width: 24px; height: 24px; font-size: 14px; }
+body[data-toolbar-tier="medium"] #toolbar button svg.ic { width: 15px; height: 15px; }
+body[data-toolbar-tier="medium"] #colors { gap: 2px; padding-left: 1px; padding-right: 1px; }
+body[data-toolbar-tier="medium"] .swatch { width: 13px; height: 13px; }
+body[data-toolbar-tier="medium"] #done { padding-left: 7px; padding-right: 7px; font-size: 12.5px !important; }
 
 body[data-toolbar-tier="narrow"] #toolbar,
 body[data-toolbar-tier="tiny"] #toolbar { gap: 1px; padding-left: 5px; padding-right: 5px; }
@@ -203,13 +314,14 @@ body[data-toolbar-tier="narrow"] #app-name,
 body[data-toolbar-tier="tiny"] #app-name,
 body[data-toolbar-tier="narrow"] #toolbar .sep,
 body[data-toolbar-tier="tiny"] #toolbar .sep { display: none; }
-body[data-toolbar-tier="narrow"] #toolbar button { width: 27px; height: 27px; }
+body[data-toolbar-tier="narrow"] #toolbar button { width: 25px; height: 25px; font-size: 14px; }
+body[data-toolbar-tier="narrow"] #toolbar button svg.ic { width: 15px; height: 15px; }
 body[data-toolbar-tier="narrow"] #more-toggle,
 body[data-toolbar-tier="tiny"] #more-toggle { display: inline-flex !important; }
 body[data-toolbar-tier="narrow"] #done { padding-left: 8px; padding-right: 8px; }
 
 body[data-toolbar-tier="tiny"] #toolbar { padding-left: 3px; padding-right: 3px; }
-body[data-toolbar-tier="tiny"] #toolbar button { width: 25px; height: 25px; font-size: 14px; }
+body[data-toolbar-tier="tiny"] #toolbar button { width: 24px; height: 24px; font-size: 13.5px; }
 body[data-toolbar-tier="tiny"] #toolbar button svg.ic { width: 15px; height: 15px; }
 body[data-toolbar-tier="tiny"] #done { padding-left: 6px; padding-right: 6px; font-size: 12px !important; }
 /* 登场:胶囊「弹开」—— 从一颗短胶囊突然展开,横向拉伸过冲、再回弹一两下(液态"咚咚/弹弹")。
@@ -230,14 +342,14 @@ body[data-toolbar-tier="tiny"] #done { padding-left: 6px; padding-right: 6px; fo
   0%   { opacity: 1; visibility: visible; transform: translateX(-50%) scaleX(1)   scaleY(1); }
   100% { opacity: 0; visibility: hidden;  transform: translateX(-50%) scaleX(.66) scaleY(.82); }  /* 收回胶囊 */
 }
-#app-name { color: rgba(255,255,255,.45); font-size: 12px; padding: 0 4px; max-width: 120px;
+#app-name { color: rgba(255,255,255,.45); font-size: 12px; padding: 0 4px; max-width: 96px;
   overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-#toolbar .sep { width: 1px; height: 18px; background: rgba(255,255,255,.14); margin: 0 4px; }
+#toolbar .sep { width: 1px; height: 18px; background: rgba(255,255,255,.14); margin: 0 3px; }
 
 /* 滑动高亮胶囊:唯一的"当前工具"指示,在工具间平滑滑行+变宽,而不是每个按钮各自闪一下底色。
    圆角矩形(不是正圆)—— 一眼看出是"选中态底",不会被当成一个莫名的白色圆点。 */
 #tool-ink {
-  position: absolute; left: 0; top: 0; width: 30px; height: 30px;
+  position: absolute; left: 0; top: 0; width: 28px; height: 28px;
   border-radius: 9px; background: rgba(255,255,255,.16); opacity: 0;
   z-index: 0; pointer-events: none; will-change: transform, width;
   transition: transform .3s cubic-bezier(.32,.72,0,1), width .3s cubic-bezier(.32,.72,0,1);
@@ -245,12 +357,14 @@ body[data-toolbar-tier="tiny"] #done { padding-left: 6px; padding-right: 6px; fo
 #toolbar button {
   position: relative; z-index: 1;
   border: none; background: transparent; color: rgba(255,255,255,.85);
-  width: 30px; height: 30px; border-radius: 50%; cursor: pointer;
+  width: 28px; height: 28px; border-radius: 50%; cursor: pointer;
   font-size: 15px; line-height: 1; display: inline-flex; align-items: center; justify-content: center;
   transition: background .13s ease, transform .09s ease;
 }
-#toolbar button:hover { background: rgba(255,255,255,.12); }
-#toolbar button:active { transform: scale(.90); }          /* 按下时轻轻一缩,有敲击手感 */
+/* 禁用态严禁设置 pointer-events: none，防止 e2e-toolbaranim 的 elementFromPoint 穿透失败 */
+#toolbar button:disabled { opacity: .36; cursor: default; }
+#toolbar button:not(:disabled):hover { background: rgba(255,255,255,.12); }
+#toolbar button:not(:disabled):active { transform: scale(.90); }          /* 按下时轻轻一缩,有敲击手感 */
 #toolbar button.active { background: transparent; }         /* 当前工具由滑动胶囊指示,不再各自变底 */
 
 @media (prefers-reduced-motion: reduce) {
@@ -324,10 +438,14 @@ body[data-surface="image"] #board-stage {
   transform-origin: 0 0;
   will-change: transform;
 }
+body[data-surface="board"] #stamps,
 body[data-surface="board"] #canvas,
 body[data-surface="board"] #notes,
+body[data-surface="board"] #selection-svg,
+body[data-surface="image"] #stamps,
 body[data-surface="image"] #canvas,
-body[data-surface="image"] #notes {
+body[data-surface="image"] #notes,
+body[data-surface="image"] #selection-svg {
   position: absolute; inset: 0; width: 100%; height: 100%;
   overflow: visible;
 }
@@ -350,10 +468,14 @@ body[data-surface="board"].view #board-surface,
 body[data-surface="image"].view #board-surface { cursor: grab; }
 body[data-surface="board"].board-dragging #board-surface,
 body[data-surface="board"].board-dragging #canvas,
+body[data-surface="board"].board-dragging #selection-svg,
 body[data-surface="image"].board-dragging #board-surface,
-body[data-surface="image"].board-dragging #canvas { cursor: grabbing !important; }
+body[data-surface="image"].board-dragging #canvas,
+body[data-surface="image"].board-dragging #selection-svg { cursor: grabbing !important; }
 body[data-surface="board"].draw.board-space-drag #canvas,
-body[data-surface="image"].draw.board-space-drag #canvas { cursor: grab !important; }
+body[data-surface="board"].draw.board-space-drag #selection-svg,
+body[data-surface="image"].draw.board-space-drag #canvas,
+body[data-surface="image"].draw.board-space-drag #selection-svg { cursor: grab !important; }
 
 /* 查看态/涂鸦态通用的轻提示胶囊（缩放比例、透明度） */
 body[data-surface="board"] #board-hud,
