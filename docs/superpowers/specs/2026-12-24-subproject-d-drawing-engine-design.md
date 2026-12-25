@@ -19,14 +19,19 @@
    - 新增「选择工具（`select`，快捷键 `V`）」与独立选框控制层（`overlay/selection-layer.js`）。
    - 支持精准点选命中（空心方框/椭圆仅命中边框不挡内部元素、细笔迹/直线按几何线段距离容差命中、计入多区滚动偏移与缩放）。
    - 支持拖拽主体平移、拖拽控制点调整端点与尺寸（按 `Shift` 支持 45° 吸附或等比约束）、键盘方向键微调（`1px` / `Shift` `10px`）、选中后原地改色/改粗细/切风格/调序号、`Delete`/`Backspace` 删除。
-2. **双风格与新图形、线条粗细**
+2. **双模式橡皮擦（对象擦除 ↔ 精确局部擦除）**
+   - 橡皮擦支持可选切换 **对象擦除（`object`，默认）** 与 **精确擦除（`precision`）** 并持久化记住偏好（选中橡皮时在二级属性条一键切换，或右键橡皮按钮快切，滚轮仍调橡皮半径）。
+   - **对象擦除**：橡皮圆碰中线条或图形轮廓时整对象删除（空心框仅碰边框删，默认保护底层 `stamp` 贴片不误删）。
+   - **精确擦除**：对自由画笔（`pen`）和直线（`line`）按橡皮圆精准截断擦除经过的局部片段，保留剩余纯矢量分段（仍支持透明窗口、缩放、二次选中编辑与高清导出）；其他完整图元碰中轮廓/主体删除，同样保护 `stamp` 贴片；整次按住拖擦手势打包为单条原子 Undo/Redo 事务。
+3. **双风格与新图形、线条粗细及二级属性条**
    - 新增「规整标准几何风（`clean`）↔ 手绘风（`sketch`）」全局风格切换并持久化记忆（新装默认 `'clean'`；旧存档未带 `style` 字段的对象一律按 `'sketch'` 回退以保持原貌）；**便签字体与倾斜角度跟随风格联动**，单个已绘制对象支持独立互转风格。
    - 新增 3 种标注图形：**直线（`line`，`L`）**、**椭圆/正圆（`ellipse`，`O`）**、**序号气泡（`step`，`N`，①②③ 自动递增）**。
    - 新增 **4 档粗细预设**（`S / M / L / XL`），分别映射至画笔/几何线宽、荧光笔带宽、便签字号、序号气泡半径。
-3. **完整 Undo / Redo 与画布内 `Ctrl+V` 贴入图片**
-   - 统一可逆命令事务栈（`src/draw-history.js`），补齐 **Redo（`Ctrl+Y` / `Ctrl+Shift+Z`）** 及工具栏重做按钮，支持撤销/重做新增、删除、移动、控点编辑、改色/粗细/风格、便签改字、滚轮缩放以及 **一键救回「清空本画布」**。
+   - 工具栏升级为 **「紧凑主胶囊 `#toolbar` + 上下文二级属性条 `#sub-toolbar`」** 双条架构：主条仅增 `select` 与 `redo`（四档响应式断点 `860/595/355` 严格零溢出），二级条承载扩展图形、4 档粗细、风格切换、橡皮模式切换与选中上下文编辑区。
+4. **完整 Undo / Redo 与画布内 `Ctrl+V` 贴入图片**
+   - 统一可逆命令事务栈（`src/draw-history.js`），补齐 **Redo（`Ctrl+Y` / `Ctrl+Shift+Z`）** 及工具栏重做按钮，支持撤销/重做新增、删除、移动、控点编辑、改色/粗细/风格、便签改字、滚轮缩放、精确/批量擦除手势以及 **一键救回「清空本画布」**。
    - 支持涂鸦态按 `Ctrl+V` 直接向当前画布粘贴剪贴板局部图片（生成 `stamp` 贴片元素，置于涂鸦图层之下以便在贴片上继续画箭头/圈重点/标序号）或纯文本（生成文字便签）；`stamp` 图片使用 `data/canvases/assets/item_*.png` 独立分片文件持久化，JSON 仅存轻量引用，全画布形态重启/重载均可还原，并支持安全孤立资产回收。
-4. **离屏导出保真度升级**
+5. **离屏导出保真度升级**
    - [overlay/export-canvas.js](../../../overlay/export-canvas.js) 完整支持全部新对象（`line`、`ellipse`、`'clean'` 实心箭尖 `arrow`、`step`、`stamp`），保证图层叠放与屏幕 100% 一致（底图 → `stamp` 贴片 → 荧光笔 multiply → 矢量笔迹与序号 → 放大镜/便签）。
    - 对齐 `'clean'`/`'sketch'` 便签双字体、异步等待字体就绪、深/浅底图文字柔和描边防糊、高品质抗锯齿与超大画布像素安全钳制。
 
@@ -49,13 +54,13 @@
 
 | 模块文件 | 类型 | 职责 | 依赖边界 |
 | --- | --- | --- | --- |
-| `src/draw-geom.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawGeom`） | 全图形路径生成（`clean`/`sketch` 双风格）、粗细与配色对比度计算、精准逻辑包围盒、点/圆几何命中测试、平移/控制点几何求解与 `scale` 烘焙、序号递增计算 | 零 Electron、零 DOM、零 Node 原生模块，纯 JS 数学 |
-| `src/draw-history.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawHistory`） | 可逆 Undo/Redo 命令栈（`add`/`del`/`update`/`clear`）、400ms 同类微调合并、容量裁剪、白板扩纸 `shiftAll` 坐标联动、状态查询 | 零 Electron、零 DOM，纯 JS 数据结构 |
+| `src/draw-geom.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawGeom`） | 全图形路径生成（`clean`/`sketch` 双风格）、粗细与配色对比度计算、精准逻辑包围盒、点/圆几何命中测试、精确橡皮圆矢量线段裁剪、平移/控制点几何求解与 `scale` 烘焙、序号递增计算 | 零 Electron、零 DOM、零 Node 原生模块，纯 JS 数学 |
+| `src/draw-history.js`（新增） | 双端纯函数模块（Node `module.exports` + 浏览器 `window.WADrawHistory`） | 可逆 Undo/Redo 命令栈（`add`/`del`/`update`/`clear`/`replace`）、400ms 同类微调合并、容量裁剪、白板扩纸 `shiftAll` 坐标联动、状态查询 | 零 Electron、零 DOM，纯 JS 数据结构 |
 | `overlay/selection-layer.js`（新增） | 渲染层 IIFE（挂载 `window.WASelectionLayer`） | 顶层选中态覆层渲染（虚线选框、端点/4角/8向手柄）、`select` 模式指针接管与拖拽状态机（平移/控点编辑/Shift 约束/双击编辑）、方向键微调与选框滚动偏移/缩放同步 | 依赖 `window.WADrawGeom` 与宿主回调，不直接访问 IPC |
 | `overlay/overlay.html` / `overlay.css` / `overlay.js`（改造） | 共享渲染层宿主 | 集成 `#stamps` 层、`#selection-svg` 层、主条（`select`/`redo`）与 `#sub-toolbar` 二级属性条、统一 `updateItemDom` 原位替换、调用 `WADrawGeom`/`WADrawHistory`/`WASelectionLayer`、处理 `Ctrl+V` 粘贴与 `drawStyle` 同步 | 严禁在 `overlay.js` 新增 `require('../src/...')`（兼容 `browser-itemzoom.cjs` 的 `require` stub）；保留所有既有全局测试契约符号 |
 | `overlay/export-canvas.js`（改造） | 离屏导出 IIFE（`window.WAExportCanvas`） | 支持 `stamp` 贴片层、`'clean'` 实心箭尖、`step` 序号气泡、双风格便签字体与描边、高品质抗锯齿与超大分辨率安全上限 | 零 `require('fs')`，所有位图均走内存 `dataURL` 杜绝 Canvas Taint |
 | `src/canvas-store.js` / `src/store.js`（改造） | 主进程存储模块（工厂注入） | `canvas-store.js` 新增 `saveItemAsset`、`loadItemAssets`、`extractItemAssetFiles`、`pruneOrphanItemAssets` 并强化 `filterPersistable` 剥离瞬态 `dataURL`；`store.js` 增补导出 `loadAll` 供孤立资产 GC 汇总窗口标注引用 | 零 Electron 依赖 |
-| `src/pin-manager.js` / `main.js`（改造） | 主进程协调与 IPC | `createPinManager` 通过注入 `getDrawStyle` 读取风格偏好；主进程持久化与广播 `drawStyle`；提供 `canvas-paste-request` / `canvas-paste-result` 剪贴板粘贴落盘；在 `init` 中自动水合 `itemAssets` 与 `drawStyle`；启动完成恢复后异步触发安全资产回收 | 所有新增 IPC 均使用 `ipcMain.on`，严守 `unit-shot-notifications.cjs` `vm` 沙箱红线 |
+| `src/pin-manager.js` / `main.js`（改造） | 主进程协调与 IPC | `createPinManager` 通过注入 `getDrawStyle`、`getEraserMode` 读取偏好；主进程持久化与广播 `drawStyle`/`eraserMode`；提供 `canvas-paste-request` / `canvas-paste-result` 剪贴板粘贴落盘；在 `init` 中自动水合 `itemAssets`、`drawStyle` 与 `eraserMode`；启动完成恢复后异步触发安全资产回收 | 所有新增 IPC 均使用 `ipcMain.on`，严守 `unit-shot-notifications.cjs` `vm` 沙箱红线 |
 
 ### 2.2 双端模块 IIFE 导出约定与全局测试契约保护
 
@@ -245,12 +250,27 @@
    - `pen` / 老版 `hl`：点到折线所有相邻点线段的最短距离 `<= tol`。
 3. **底层贴片层**（`stamp`）：减去 `(0, dy)` 并按 `1 / scale` 绕中心逆缩放后，点落入 `[x, x+w] × [y, y+h]` 即命中。
 
-### 5.2 精确几何橡皮擦与 `stamp` 保护（`WADrawGeom.hitTestCircle`）
+### 5.2 双模式橡皮擦与 `stamp` 保护（`object` 对象擦除 ↔ `precision` 精确局部擦除）
 
-升级 `eraseInCircle(clientX, clientY)`：将橡皮擦圆心转为逻辑坐标 `[lx, ly] = toCanvasPt(clientX, clientY)`、逻辑半径 `lr = eraserRadius / scaleFactorForInput()`，对每个可见对象调用 `hitTestCircle(item, [lx, ly], lr, opts)`：
-- **`stamp` 保护规则**：橡皮擦默认**跳过 `stamp` 贴片**（不擦除底层粘贴图片），确保用户在贴片上用橡皮擦掉画错的涂鸦笔迹时绝不会误将整张图片抹掉；删除 `stamp` 通过右键快捷删除或 `select` 工具选中按 `Delete`。
-- **空心图形保护**：`rect` / `ellipse` / `ruler` 仅当橡皮圆与四条边框或椭圆轮廓相交时擦除，在框内擦笔迹绝不误删外框。
-- **`scale` 精确对齐（兼容 `test/browser-itemzoom.cjs`）**：对含 `scale` 的对象，先将对象几何（或测试圆心与半径 `lr`）按中心缩放因子精准映射，确保 `pen` 放大后在可见笔迹外沿 `eraserRadius` 内准确命中、超出可见外沿不命中，100% 保持 `browser-itemzoom.cjs` 断言通过。
+橡皮擦工具提供两种可随时切换的模式（全局偏好持久化至 `settings.json` 的 `eraserMode`，默认 `'object'` 以保持原有直觉与 `test/browser-itemzoom.cjs` 完全兼容），保留滚轮调整橡皮圆半径（`10 ~ 120px`）：
+
+- **切换入口**：
+  1. 选中 `eraser` 工具时，二级属性条 `#sub-toolbar` 动态显示 **橡皮模式分段切换胶囊**（`对象` / `精确`）；
+  2. 右键点击主工具条上的橡皮图标按钮（`[data-tool="eraser"]`）可像放大镜切形状一样快捷循环切换，并弹出轻提示（`橡皮模式：精确局部擦除` / `橡皮模式：对象整笔擦除`）。
+- **通用保护规则（双模式一致）**：
+  - **`stamp` 保护**：默认跳过底层 `stamp` 粘贴图片贴片，确保用户在贴片上用橡皮擦掉画错的涂鸦时绝不误删整张贴片（删除 `stamp` 通过右键快捷删除或 `select` 工具选中按 `Delete`）。
+  - **空心图形保护**：`rect` / `ellipse` / `ruler` 仅当橡皮圆与四条边框或椭圆轮廓相交时触发，在空心框内部擦笔迹绝不误删外框。
+  - **多区滚动与 `scale` 精确对齐**：橡皮圆心先转为逻辑坐标 `[lx, ly] = toCanvasPt(clientX, clientY)`、逻辑半径 `lr = eraserRadius / scaleFactorForInput()`，并计入每条标注的 `dy = getItemOffsetY(item)` 与 `scale` 中心缩放因子（100% 通过 `test/browser-itemzoom.cjs` 放大后 10px 橡皮擦命中可见边缘、远端不命中的断言）。
+- **模式 1：`object`（对象擦除 — 默认）**：
+  - 对每个可见对象调用 `WADrawGeom.hitTestCircle(item, [lx, ly], lr, opts)`，命中即整对象移除。
+- **模式 2：`precision`（精确局部擦除 — `WADrawGeom.eraseItemWithCircle`）**：
+  - **自由画笔 `pen` 与老版 `points` 型 `hl`**：先对 `scale !== 1` 的笔迹副本烘焙 `scale`，随后以有效半径 `effR = lr + strokeWidth / 4` 对折线每段 $P_i \to P_{i+1}$ 与橡皮圆求解精确交点参数 $t \in [0, 1]$（标准二次方程），剔除落入圆内的子段、在交点处精确断开并保留圆外剩余子折线（丢弃总弧长 `< 2px` 的极短残渣点）；剩余的 $k \ge 1$ 段原位替换为独立纯矢量 `pen`（或老版 `hl`）对象，继承原 `color`、`strokeWidth`、`roff0` 并分配新唯一 `id`（依然支持透明窗口、滚动跟随、二次选择移动与高清导出）；若全段均被擦除则删除原对象。
+  - **直线 `line`**：同理按精确直线-圆交点裁剪为剩余 0 / 1 / 2 段子 `line`（丢弃长度 `< 4px` 的残渣段，继承 `style`、`color`、`strokeWidth`、`seed`、`roff0`）。
+  - **其余完整语义图元（`arrow`、`rect`、`ellipse`、直带 `hl`、`step`、`note`、`ruler`、`loupe`）**：保持不可劈裂语义，按 `hitTestCircle` 精确几何轮廓/主体相交时整对象移除。
+- **单手势原子撤销事务（`replace`）**：
+  - 从橡皮擦 `mousedown` 开始至 `mouseup` 结束记为一次擦除手势（记录手势开始前画布初始对象快照表 `origById`；若中途窗口 `blur` 或切回 `view` 模式，亦主动调用 `finishEraserGesture()` 结算提交，避免丢历史）；
+  - 手势期间无论连续拖擦多少帧、擦除多个对象或把一条笔迹多次切段，均只在手势结束时汇总本次净变化：`removed`（本次被删除或被切分的原始对象及其手势前原始索引，按原 `index` 升序排列）与 `added`（松手时画布中最终保留的新增切分片段及其最终索引，按最终 `index` 升序排列），提交 **1 条原子 `replace` 事务**（无变化则不入栈）；
+  - 单次按 `Ctrl+Z` 即完整复原整次拖擦手势前的全部原始笔迹，按 `Ctrl+Y` 一键重做整次擦除，且不拷贝画布上未受影响的无关对象或大 `loupe` 快照。
 
 ### 5.3 控制点形态与拖拽规则
 
@@ -316,7 +336,8 @@
      3. **线条粗细 4 档**：4 枚大小递增圆点按钮（`data-width="s|m|l|xl"`）；
      4. 分隔线；
      5. **风格切换分段胶囊**：`规整` / `手绘`（`data-style="clean|sketch"`）；
-     6. **选中上下文动态区（`#sel-actions`，仅当 `selectedId !== null` 时显示）**：
+     6. **橡皮模式动态区（`#eraser-actions`，仅当 `tool === 'eraser'` 时显示）**：`对象` / `精确` 分段切换胶囊（`data-eraser-mode="object|precision"`），选中橡皮擦时可一键切换；
+     7. **选中上下文动态区（`#sel-actions`，仅当 `selectedId !== null` 时显示）**：
         - 若选中对象为 `step`：显示编号步进与输入控件 `−` / `<input id="step-num-input" type="text" inputmode="numeric" maxlength="3" />` / `+`；
         - 选中任意对象：显示 `删除 (Del)` 图标按钮。
    - **`placeInk()` 越界修复**：`placeInk()` 显式检查 `const inToolbar = !!(btn && btn.closest('#toolbar'));`，当激活工具在 `#sub-toolbar` 或 `#more-panel` 时隐藏主条 `#tool-ink`（`opacity = '0'`），由二级条按钮自身 `.active` 高亮呈现；同时 `#more-toggle.active` 仅针对 `btn.closest('#more-panel')` 生效。
@@ -358,6 +379,7 @@ const history = createHistory({ maxSteps: 100 });
 - `{ op: 'add', item, index }`
 - `{ op: 'del', item, index }`
 - `{ op: 'update', id, before, after, mergeKey?, ts? }`
+- `{ op: 'replace', removed: [{ item, index }], added: [{ item, index }] }`（用于精确/连续橡皮擦单手势原子回退与重做：Undo 时先移除 `added` 各 `id` 再按 `removed` 原 `index` 升序还原；Redo 时先移除 `removed` 各 `id` 再按 `added` 索引升序插回）
 - `{ op: 'clear', items }`
 
 核心方法：
@@ -365,7 +387,7 @@ const history = createHistory({ maxSteps: 100 });
   - **兼容红线**：单条标注滚轮缩放（`wheelMode === 'zoom'`）**不设 `mergeKey`**，每次滚轮缩放独立入栈，完全匹配 `test/browser-itemzoom.cjs` 逐级 `Ctrl+Z` 还原断言。
 - `undo(items)` → 返回 `{ changed, items, affectedId, op }`，并将记录移入 `redoStack`。
 - `redo(items)` → 返回 `{ changed, items, affectedId, op }`，并移回 `undoStack`。
-- `shiftAll(dx, dy, shiftFn)` → 白板拉左/上边扩纸平移所有坐标时，同步对 `undoStack` 与 `redoStack` 中的所有快照坐标调用 `shiftFn(item, dx, dy)`。
+- `shiftAll(dx, dy, shiftFn)` → 白板拉左/上边扩纸平移所有坐标时，同步对 `undoStack` 与 `redoStack` 中全部事务（含 `replace` 的 `removed`/`added`）的快照坐标调用 `shiftFn(item, dx, dy)`。
 - `reset()` / `canUndo()` / `canRedo()` / `counts()`。
   - 每次收到 `init`（含 `checkTitle` 窗口切换标签页、测试重载 fixture）必须调用 `history.reset()` 并清空 `selectedId`，彻底杜绝跨标签页串栈。
 
@@ -376,7 +398,8 @@ const history = createHistory({ maxSteps: 100 });
   - `isNew === false`（双击或调用 `editNote` 编辑已有便签，保持 `test/e2e-board.js` 直接调用 `editNote(div, item)` 兼容）：进入编辑前记录 `beforeSnapshot = clone(item)`；提交时若 `text.trim()` 为空，从 `items` 移除并压入 `{ op: 'del', item: beforeSnapshot, index }`；若文字有变动，压入 `{ op: 'update', id: item.id, before: beforeSnapshot, after: clone(item) }`；未变动则不入栈。
 - **其余操作**：
   - 新画任意对象 / 粘贴贴片 / 粘贴文本便签 → `add`；
-  - 右键删除 / 橡皮擦除 / `Delete` 删除 / 二级条删除 → `del`（保留原 `index`）；
+  - 右键删除 / `Delete` 删除 / 二级条删除 → `del`（保留原 `index`）；
+  - 橡皮擦手势（对象擦除或精确局部擦除，从 `mousedown` 至 `mouseup` 合并为单步）→ `replace`（手势内未改变任何对象时不入栈）；
   - 选择拖移 / 非 `select` 模式下直接拖移 `.note` 或 `.loupe` / 控制点改几何（含 `scale` 烘焙）/ 改色 / 改粗细 / 切风格 / 改序号 / 便签滚轮改字号 / 单条滚轮缩放 → `update`；
   - 点击「清空」按钮 → `clear`（`Ctrl+Z` 完整救回全部对象，`Ctrl+Y` 重做清空）。
 
@@ -415,13 +438,15 @@ const history = createHistory({ maxSteps: 100 });
 
 ### 8.3 主进程与渲染层协同协议（统一 `ipcMain.on` + 依赖注入）
 
-1. **样式偏好同步与依赖注入**：
-   - `settings.json` 新增键 `drawStyle`（`'clean' | 'sketch'`，默认 `'clean'`）。
-   - `createPinManager` 新增依赖注入选项 `getDrawStyle`（默认返回 `'clean'`），严守 `AGENTS.md` §4.2 不在 `src/` 顶层直接 `require('./settings')`。
-   - `init` 载荷（`main.js` 的 `createOverlay`/`checkTitle` 与 `pinManager` 的 `spawnBoardWindow`）新增两个可选字段：
+1. **样式与橡皮模式偏好同步及依赖注入**：
+   - `settings.json` 新增键 `drawStyle`（`'clean' | 'sketch'`，默认 `'clean'`）与 `eraserMode`（`'object' | 'precision'`，默认 `'object'`）。
+   - `createPinManager` 新增依赖注入选项 `getDrawStyle`（默认返回 `'clean'`）与 `getEraserMode`（默认返回 `'object'`），严守 `AGENTS.md` §4.2 不在 `src/` 顶层直接 `require('./settings')`。
+   - `init` 载荷（`main.js` 的 `createOverlay`/`checkTitle` 与 `pinManager` 的 `spawnBoardWindow`）新增可选字段：
      - `drawStyle: getDrawStyle()`
+     - `eraserMode: getEraserMode()`
      - `itemAssets: canvasStore.loadItemAssets(items)`
    - R → M：`draw-style-changed` `{ style }` → 校验为 `'clean' | 'sketch'` 后调用 `settings.set('drawStyle', style)`，并向所有已加载的 `overlays` 与 `boards` 广播 M → R `draw-style-updated` `{ style }`。
+   - R → M：`eraser-mode-changed` `{ mode }` → 校验为 `'object' | 'precision'` 后调用 `settings.set('eraserMode', mode)`，并向所有已加载的 `overlays` 与 `boards` 广播 M → R `eraser-mode-updated` `{ mode }`。
 2. **画布内粘贴（`Ctrl+V`）**：
    - R → M：`canvas-paste-request` `{ requestId, pointer, canvasSize }`
      - 渲染层仅在 `mode === 'draw'`、非 `e.repeat`、`!e.altKey` 且 `!isTextInputActive()`（对齐 §6.2 统一输入守卫，避免聚焦 `#step-num-input` 或编辑便签时被劫持）时拦截 `Ctrl+V` 并发送请求；
@@ -480,14 +505,14 @@ const history = createHistory({ maxSteps: 100 });
 1. **`test/unit-draw-geom.js`**（纯 Node，直接 `require('../src/draw-geom')`）：
    - `clean` / `sketch` 双风格路径生成：`line`、`arrow`（实心箭尖坐标校验与短粗箭杆不戳穿缩进）、`rect`、`ellipse`、`step` 对比度配色、`Shift` 45° 吸附与正方形/正圆锁定；
    - 精准点命中（`hitTestItems`）：空心 `rect` 与 `ellipse` 仅边框命中（含扁椭圆斜边验证）、内部中心点不误命中；`line`/`arrow`/`pen`/`hl` 线段距离命中与容差缩放；`step` 实心圆命中；`note` 旋转反变换命中；带 `dy` 滚动偏移与 `scale` 对象的精准命中；
-   - 精确几何橡皮擦（`hitTestCircle`）：空心框内部不误擦外框、`stamp` 受保护不被擦除、放大后笔迹外沿精确命中；
+   - 双模式橡皮擦（`hitTestCircle` & `eraseItemWithCircle`）：空心框内部不误擦外框、`stamp` 受保护不被擦除、放大后笔迹外沿精确命中；精确模式下 `pen` 中段截断为 2 段、端点截短为 1 段、整段全擦删除、极短残渣清理、`line` 精确截断、带 `scale` 笔迹烘焙后精确裁剪；
    - 几何编辑：平移、端点拖移、8 向包围盒缩放（含反向翻转与最小边保护）、`pen` 折线比例缩放、`stamp` 四角恒等比缩放、`bakeItemScale` 对 `note`（同步 `size` + `maxWidth`）与图形的烘焙精度；
    - 序号递增 `nextStepNumber`（空画布、乱序、删尾、上限 `999` 边界）。
 2. **`test/unit-draw-history.js`**（纯 Node，直接 `require('../src/draw-history')`）：
-   - `add` / `del` / `update` / `clear` 的连续 Undo → Redo 往返幂等性；
+   - `add` / `del` / `update` / `replace` / `clear` 的连续 Undo → Redo 往返幂等性（含精确橡皮擦 1 笔拆成多段后单次 Undo 完整复原原笔、Redo 复现切分片段）；
    - 新操作压栈自动清空 `redoStack`；
    - `mergeKey` 400ms 窗口合并与无 `mergeKey` 滚轮缩放逐级独立入栈；
-   - `shiftAll(dx, dy)` 同步修正 `undoStack` 与 `redoStack` 坐标；
+   - `shiftAll(dx, dy)` 同步修正 `undoStack` 与 `redoStack` 坐标（含 `replace` 事务）；
    - 超出 `maxSteps` 容量裁剪策略。
 3. **扩展 `test/unit-canvas-store.js`**：
    - `saveItemAsset` 原子写盘与唯一命名；
@@ -502,6 +527,7 @@ const history = createHistory({ maxSteps: 100 });
    - 白板进入涂鸦态：默认 `drawStyle === 'clean'`，验证二级属性条可见、直线(`L`)/椭圆(`O`)/序号(`N`)绘制与序号自动递增 ①→②→③；
    - 风格切换：`clean` ↔ `sketch` 切换触发持久化与广播；新建便签验证正体无倾斜 vs 手写体带倾斜；老存档无 `style` 字段保持 `sketch` 渲染；
    - 对象选择与编辑：切 `select` (`V`) 选中空心方框边框（验证点框中心不误中框而能点中框内元素）、拖移平移、拖控制点改尺寸/端点（含带 `scale` 烘焙）、选中后改色/改粗细/切风格、方向键微调、`Delete` 删除；
+   - 双模式橡皮擦：默认 `object` 模式擦除整条笔迹；切 `precision` 模式（验证持久化与广播）擦过长 `pen` 中段将其切分为 2 段保留两端，且单次 `Ctrl+Z` 完整还原回原单条笔迹、`Ctrl+Y` 再次恢复 2 段；两种模式均保护底层 `stamp` 不被擦除；
    - 完整 Undo / Redo：验证新建/编辑/删除/清空的 `Ctrl+Z` 撤销与 `Ctrl+Y` / `Ctrl+Shift+Z` 重做，及 `#undo`/`#redo` 按钮禁用状态同步；
    - 画布内 `Ctrl+V` 粘贴图片：向系统剪贴板写入测试 PNG，在涂鸦态发送 `Ctrl+V`，验证 `assets/item_*.png` 落盘、`items` 仅存轻量 `assetFile`（无 base64）、`#stamps` 位于 `#canvas` 之下、自动选中新贴片、橡皮擦不误删 `stamp`、关闭重载后贴片完整水合恢复；
    - 离屏高清导出：在含 `stamp` 贴片 + 荧光笔 + `clean` 箭头 + `ellipse` + `step` 序号 + `clean` 便签的白板上触发 `WAExportCanvas.renderBoardPng`，校验导出 PNG 非空且尺寸/关键区域像素正确绘制（贴片像素、荧光笔叠加、实心箭头与气泡色块可见）；并验证缺失 `stamp` 资产时导出优雅降级不报错。
