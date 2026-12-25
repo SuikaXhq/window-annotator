@@ -134,6 +134,7 @@
         imageSize,
         canvasSize,
         items: Array.isArray(customItems) ? customItems : state.items,
+        stampAssets: state.stampAssets,
         hlLayer: state.hlLayer,
         inkLayer: state.inkLayer,
         colors: state.colors,
@@ -179,6 +180,7 @@
           imageSize,
           canvasSize,
           items: state.items,
+          stampAssets: state.stampAssets,
           hlLayer: state.hlLayer,
           inkLayer: state.inkLayer,
           colors: state.colors,
@@ -311,7 +313,7 @@
       if (surfaceEl) {
         surfaceEl.addEventListener('mousedown', (e) => {
           if (!active || e.button !== 0) return;
-          if (e.target.closest && e.target.closest('#toolbar, #more-panel, #chip, #board-resize-handles, #board-drag-bar')) return;
+          if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #more-panel, #chip, #board-resize-handles, #board-drag-bar')) return;
           const state = host.getState();
           if (state.mode === 'view') {
             e.preventDefault();
@@ -325,7 +327,7 @@
 
         surfaceEl.addEventListener('dblclick', (e) => {
           if (!active) return;
-          if (e.target.closest && e.target.closest('#toolbar, #more-panel, #chip, #board-resize-handles')) return;
+          if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #more-panel, #chip, #board-resize-handles')) return;
           const state = host.getState();
           if (state.mode === 'view') {
             e.preventDefault();
@@ -386,7 +388,8 @@
 
       window.addEventListener('keydown', (e) => {
         if (!active) return;
-        const editing = !!(document.activeElement && document.activeElement.isContentEditable);
+        const activeEl = document.activeElement;
+        const editing = !!(activeEl && (activeEl.isContentEditable || activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA'));
         if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
           e.preventDefault();
           ipc.send('board-close-request');
