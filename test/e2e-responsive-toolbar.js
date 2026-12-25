@@ -15,22 +15,25 @@ async function inspectAt(w, width) {
   await sleep(120);
   return w.webContents.executeJavaScript(`(() => {
     const toolbar = document.getElementById('toolbar');
+    const sub = document.getElementById('sub-toolbar');
     const more = document.getElementById('more-toggle');
     const panel = document.getElementById('more-panel');
     const appName = document.getElementById('app-name');
     const rect = toolbar.getBoundingClientRect();
+    const subRect = sub ? sub.getBoundingClientRect() : { left: 0, right: 0 };
     const visible = (el) => !!el && getComputedStyle(el).display !== 'none' && getComputedStyle(el).visibility !== 'hidden';
     return {
       width: innerWidth,
       tier: document.body.dataset.toolbarTier || '',
       fits: rect.left >= -0.5 && rect.right <= innerWidth + 0.5,
+      subFits: !visible(sub) || (subRect.left >= -0.5 && subRect.right <= innerWidth + 0.5),
       toolbarLeft: Math.round(rect.left),
       toolbarRight: Math.round(rect.right),
       appNameVisible: visible(appName),
       moreVisible: visible(more),
       panelExists: !!panel,
-      advancedInPanel: !!panel && !!panel.querySelector('[data-tool="ruler"]') && !!panel.querySelector('[data-tool="loupe"]'),
-      colorsInPanel: !!panel && !!panel.querySelector('#colors'),
+      advancedInPanel: !!panel && !!panel.querySelector('[data-tool="ruler"]') && !!panel.querySelector('[data-tool="loupe"]') && !!panel.querySelector('[data-tool="step"]'),
+      colorsInSubbar: !!sub && !!sub.querySelector('#colors'),
       coreVisible: ['pen','arrow','rect','hl','note','eraser'].every((tool) => visible(document.querySelector('[data-tool="' + tool + '"]'))),
       doneVisible: visible(document.getElementById('done')),
       undoVisible: visible(document.getElementById('undo')),
@@ -56,12 +59,12 @@ app.whenReady().then(async () => {
   check('600px toolbar stays inside the target window', medium.fits, JSON.stringify(medium));
 
   const narrow = await inspectAt(w, 420);
-  check('420px moves secondary controls into More', narrow.tier === 'narrow' && narrow.moreVisible && narrow.panelExists && narrow.advancedInPanel && narrow.colorsInPanel, JSON.stringify(narrow));
+  check('420px moves secondary controls into More and keeps colors in on-demand subbar', narrow.tier === 'narrow' && narrow.moreVisible && narrow.panelExists && narrow.advancedInPanel && narrow.colorsInSubbar && narrow.subFits, JSON.stringify(narrow));
   check('420px keeps core drawing, undo and done visible', narrow.coreVisible && narrow.undoVisible && narrow.doneVisible, JSON.stringify(narrow));
   check('420px toolbar stays inside the target window', narrow.fits, JSON.stringify(narrow));
 
   const tiny = await inspectAt(w, 320);
-  check('320px enters tiny compaction', tiny.tier === 'tiny', JSON.stringify(tiny));
+  check('320px enters tiny compaction', tiny.tier === 'tiny' && tiny.subFits, JSON.stringify(tiny));
   check('320px keeps core drawing, undo and done visible', tiny.coreVisible && tiny.undoVisible && tiny.doneVisible, JSON.stringify(tiny));
   check('320px toolbar stays inside the target window', tiny.fits, JSON.stringify(tiny));
 
