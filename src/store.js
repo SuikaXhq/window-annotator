@@ -25,4 +25,8 @@ function save(key, items) {
   fs.writeFileSync(FILE, JSON.stringify(all, null, 1), 'utf8');
 }
 
-module.exports = { load, save };
+module.exports = {
+  load,
+  save,
+  loadAll: () => ({ ...loadAll() }),
+};

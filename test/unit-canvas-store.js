@@ -228,6 +228,79 @@ try {
     assert.strictEqual(fs.existsSync(thumbAbs), false);
     assert.strictEqual(fs.existsSync(itemAbs), false);
   });
+
+  // 12) 画布内粘贴图片贴片（stamp）资产保存、水合、路径穿越拦截与瞬态 dataURL 剥离
+  let stampAsset1 = null;
+  let stampAsset2 = null;
+  const stampPng1 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 1, 2, 3, 4]);
+  const stampPng2 = Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a, 5, 6, 7, 8]);
+  check('saveItemAsset / loadItemAssets / filterPersistable 完整处理 stamp 资产与防越权', () => {
+    stampAsset1 = store.saveItemAsset(stampPng1);
+    stampAsset2 = store.saveItemAsset(stampPng2);
+    assert.ok(/^assets\/item_.*\.png$/.test(stampAsset1));
+    assert.notStrictEqual(stampAsset1, stampAsset2);
+
+    const rawItems = [
+      { id: 1, type: 'stamp', x: 10, y: 20, w: 80, h: 60, natW: 80, natH: 60, assetFile: stampAsset1, dataURL: 'data:image/png;base64,SHOULD_STRIP' },
+      { id: 2, type: 'stamp', x: 0, y: 0, w: 10, h: 10, assetFile: 'assets/item_missing.png' },
+      { id: 3, type: 'stamp', x: 0, y: 0, w: 10, h: 10, assetFile: '../index.json' },
+    ];
+    const clean = store.filterPersistable(rawItems);
+    assert.strictEqual(clean.length, 3);
+    assert.strictEqual('dataURL' in clean[0], false);
+
+    const loaded = store.loadItemAssets(clean);
+    assert.strictEqual(Object.keys(loaded).length, 1);
+    assert.strictEqual(loaded[stampAsset1], 'data:image/png;base64,' + stampPng1.toString('base64'));
+    assert.strictEqual(loaded['assets/item_missing.png'], undefined);
+    assert.strictEqual(loaded['../index.json'], undefined);
+
+    const extracted = store.extractItemAssetFiles(clean);
+    assert.strictEqual(extracted.has(stampAsset1), true);
+    assert.strictEqual(extracted.has('../index.json'), false);
+  });
+
+  // 13) saveBoard 清空白板时不隐式删 item_*.png；pruneOrphanItemAssets 仅删无引用项且绝不删 img_*.png
+  check('saveBoard 清空不删贴片文件，pruneOrphanItemAssets 准确回收孤立贴片且保护 img_*.png', () => {
+    const bId = store.generateBoardId();
+    store.saveBoard({ id: bId, status: 'pinned', canvasSize: { width: 560, height: 400 } }, [
+      { id: 1, type: 'stamp', x: 10, y: 10, w: 50, h: 50, assetFile: stampAsset1 },
+    ]);
+    // 模拟用户清空画板（350ms 防抖保存）：白板分片删除，但 assets/item_*.png 必须保留以供 Ctrl+Z 救回！
+    store.saveBoard({ id: bId, status: 'pinned' }, []);
+    assert.strictEqual(fs.existsSync(path.join(tmpRoot, stampAsset1)), true);
+
+    // 创建一个独立图片贴图底图 img_*.png 与一个被引用的 item_*.png
+    const keepImgId = store.generateImageId();
+    const keepImgRel = store.saveImageAsset(keepImgId, fakePng);
+    const bKeep = store.generateBoardId();
+    store.saveBoard({ id: bKeep, status: 'pinned', canvasSize: { width: 560, height: 400 } }, [
+      { id: 2, type: 'stamp', x: 0, y: 0, w: 40, h: 40, assetFile: stampAsset2 },
+    ]);
+
+    // 再额外传入窗口标注引用 stampAsset1 -> 两者皆不应删
+    const removed0 = store.pruneOrphanItemAssets([stampAsset1]);
+    assert.strictEqual(removed0, 0);
+    assert.strictEqual(fs.existsSync(path.join(tmpRoot, stampAsset1)), true);
+    assert.strictEqual(fs.existsSync(path.join(tmpRoot, stampAsset2)), true);
+    assert.strictEqual(fs.existsSync(path.join(tmpRoot, keepImgRel)), true);
+
+    // 不再引用 stampAsset1 -> 精准回收 stampAsset1，保留 stampAsset2 和 img_*.png
+    const removed1 = store.pruneOrphanItemAssets([]);
+    assert.strictEqual(removed1, 1);
+    assert.strictEqual(fs.existsSync(path.join(tmpRoot, stampAsset1)), false);
+    assert.strictEqual(fs.existsSync(path.join(tmpRoot, stampAsset2)), true);
+    assert.strictEqual(fs.existsSync(path.join(tmpRoot, keepImgRel)), true);
+
+    // 全新空目录容错（无 assets/items 目录时不抛 ENOENT）
+    const emptyDir = fs.mkdtempSync(path.join(os.tmpdir(), 'wa-canvas-empty-'));
+    try {
+      const emptyStore = createCanvasStore({ baseDir: emptyDir });
+      assert.strictEqual(emptyStore.pruneOrphanItemAssets(), 0);
+    } finally {
+      fs.rmSync(emptyDir, { recursive: true, force: true });
+    }
+  });
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
