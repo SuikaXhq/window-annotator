@@ -1,0 +1,116 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8">
+<title>历史画布库 - Window Annotator</title>
+<link rel="stylesheet" href="./history.css">
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="topbar-row">
+        <div class="search-box">
+          <svg class="search-ico" viewBox="0 0 16 16" aria-hidden="true">
+            <circle cx="7" cy="7" r="4.8" fill="none" stroke="currentColor" stroke-width="1.5"/>
+            <path d="M10.8 10.8 L14 14" stroke="currentColor" stroke-width="1.5" stroke-linecap="round"/>
+          </svg>
+          <input id="search-input" type="text" placeholder="搜索标题、便签文字或软件名… (Ctrl+F)" autocomplete="off" spellcheck="false">
+          <button id="search-clear" class="search-clear" type="button" title="清空搜索" hidden>×</button>
+        </div>
+
+        <div class="actions">
+          <button id="btn-archive-all" class="btn secondary" type="button" title="将当前桌面打开的全部白板与贴图静默归档到历史，释放内存">
+            收起桌面 <span id="archive-all-count" class="badge-num">0</span>
+          </button>
+          <div class="retention-anchor">
+            <button id="btn-retention" class="btn secondary" type="button" title="配置已归档画布的自动清理规则与手动清理">
+              清理规则
+            </button>
+            <div id="retention-popover" class="popover" hidden>
+              <div class="popover-title">自动清理规则（仅限已归档画布）</div>
+              <div class="popover-hint">绝不会自动删除桌面活跃画布与窗口标注。</div>
+              <label class="field-switch">
+                <input id="ret-enabled" type="checkbox">
+                <span>启用自动淘汰过期/超限归档</span>
+              </label>
+              <div class="field-row">
+                <label for="ret-days">保留天数</label>
+                <select id="ret-days">
+                  <option value="7">7 天</option>
+                  <option value="30">30 天（默认）</option>
+                  <option value="90">90 天</option>
+                  <option value="0">不限天数</option>
+                </select>
+              </div>
+              <div class="field-row">
+                <label for="ret-count">最大归档数</label>
+                <select id="ret-count">
+                  <option value="50">最多 50 条</option>
+                  <option value="100">最多 100 条</option>
+                  <option value="200">最多 200 条（默认）</option>
+                  <option value="0">不限条数</option>
+                </select>
+              </div>
+              <div id="ret-preview" class="ret-preview"></div>
+              <div class="popover-footer">
+                <button id="btn-ret-cancel" class="btn ghost small" type="button">取消</button>
+                <button id="btn-ret-save" class="btn primary small" type="button">保存并应用</button>
+              </div>
+              <div class="popover-danger">
+                <button id="btn-clear-archived" class="btn danger-outline small full" type="button">
+                  清空全部已归档 (<span id="clear-archived-count">0</span>)
+                </button>
+              </div>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <div class="filter-row">
+        <div id="kind-tabs" class="pill-group" role="tablist" aria-label="按类型筛选">
+          <button class="pill active" type="button" data-kind="all">全部 <span class="cnt" data-cnt="all">0</span></button>
+          <button class="pill" type="button" data-kind="board">白板 <span class="cnt" data-cnt="board">0</span></button>
+          <button class="pill" type="button" data-kind="image">贴图 <span class="cnt" data-cnt="image">0</span></button>
+          <button class="pill" type="button" data-kind="window">窗口标注 <span class="cnt" data-cnt="window">0</span></button>
+        </div>
+
+        <div id="status-tabs" class="seg-group" role="tablist" aria-label="按状态筛选">
+          <button class="seg active" type="button" data-status="all">全部状态</button>
+          <button class="seg" type="button" data-status="active">活跃中 <span class="cnt" data-cnt="active">0</span></button>
+          <button class="seg" type="button" data-status="archived">已归档 <span class="cnt" data-cnt="archived">0</span></button>
+        </div>
+      </div>
+    </header>
+
+    <main id="grid-scroll" class="grid-scroll">
+      <div id="card-grid" class="card-grid"></div>
+      <div id="empty-state" class="empty-state" hidden>
+        <div id="empty-title" class="empty-title">还没有历史画布</div>
+        <div id="empty-desc" class="empty-desc">使用快捷键新建白板、区域截图贴图或标注窗口后，内容会自动保存在这里。</div>
+        <button id="btn-reset-filter" class="btn secondary" type="button" hidden>重置筛选条件</button>
+      </div>
+    </main>
+  </div>
+
+  <!-- 页内非阻塞二次确认弹窗（替代 window.confirm） -->
+  <div id="confirm-backdrop" class="confirm-backdrop" hidden>
+    <div class="confirm-dialog" role="dialog" aria-modal="true">
+      <div id="confirm-title" class="confirm-title">确认彻底删除？</div>
+      <div id="confirm-desc" class="confirm-desc">删除后无法恢复。</div>
+      <div class="confirm-actions">
+        <button id="confirm-cancel" class="btn secondary" type="button">取消</button>
+        <button id="confirm-ok" class="btn danger" type="button">彻底删除</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- 轻量反馈提示条 -->
+  <div id="toast" class="toast" hidden></div>
+
+  <script src="../src/draw-geom.js"></script>
+  <script src="../src/history-query.js"></script>
+  <script src="../overlay/vector-render.js"></script>
+  <script src="../overlay/export-canvas.js"></script>
+  <script src="./history.js"></script>
+</body>
+</html>
