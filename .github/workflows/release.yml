@@ -1,0 +1,70 @@
+name: Build and Release Windows EXE
+
+on:
+  push:
+    tags:
+      - 'v*'
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build-windows:
+    runs-on: windows-latest
+    steps:
+      - name: 检出代码
+        uses: actions/checkout@v4
+
+      - name: 配置 Node.js 22
+        uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+          cache: 'npm'
+
+      - name: 安装依赖
+        run: npm ci
+
+      - name: 运行全量纯 Node 单元测试
+        shell: pwsh
+        run: |
+          $failed = 0
+          Get-ChildItem test\unit-* | Sort-Object Name | ForEach-Object {
+            Write-Output "=== $($_.Name) ==="
+            if ($_.Name -eq 'unit-shot-notifications.cjs') {
+              node --expose-gc $_.FullName
+            } else {
+              node $_.FullName
+            }
+            if ($LASTEXITCODE -ne 0) { $failed++ }
+          }
+          if ($failed -ne 0) { exit $failed }
+
+      - name: 打包 Windows NSIS 安装包与绿色便携版
+        run: npm run dist:win
+
+      - name: 生成 SHA256 校验清单
+        shell: pwsh
+        run: |
+          Get-ChildItem dist\*.exe | ForEach-Object {
+            $h = (Get-FileHash $_.FullName -Algorithm SHA256).Hash.ToLower()
+            "$h  $($_.Name)"
+          } | Set-Content -Encoding UTF8 dist\SHA256SUMS.txt
+          Get-Content dist\SHA256SUMS.txt
+
+      - name: 上传构建产物（供手动触发预览）
+        uses: actions/upload-artifact@v4
+        with:
+          name: window-annotator-win-x64
+          path: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
+
+      - name: 发布至 GitHub Release（仅 Tag 触发）
+        if: startsWith(github.ref, 'refs/tags/v')
+        uses: softprops/action-gh-release@v2
+        with:
+          generate_release_notes: true
+          files: |
+            dist/*.exe
+            dist/SHA256SUMS.txt
