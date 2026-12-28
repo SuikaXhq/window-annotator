@@ -49,9 +49,8 @@ const ACTION_DEFS = [
     id: 'history',
     label: '历史画布库',
     defaultKey: 'Control+Alt+L',
-    fallbacks: ['Control+Alt+L'],
-    active: false,
-    reservedHint: '子项目 C 生效',
+    fallbacks: ['Control+Alt+L', 'Control+Shift+Alt+L'],
+    active: true,
   },
 ];
 

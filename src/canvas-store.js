@@ -38,6 +38,12 @@ function windowIdOf(storeKey) {
   return `win_${hash}`;
 }
 
+function defaultWindowTitle(storeKey) {
+  const text = String(storeKey || '');
+  const sep = text.indexOf('|');
+  return sep >= 0 ? (text.slice(sep + 1) || text.slice(0, sep)) : text;
+}
+
 const ITEM_ASSET_RE = /^assets\/item_[a-zA-Z0-9_-]+\.png$/;
 
 function isValidItemAssetFile(rel) {
@@ -188,9 +194,11 @@ function createCanvasStore({ baseDir } = {}) {
     return out;
   }
 
-  // 安全清理无任何画布/窗口引用的孤立 item_*.png（绝不触碰 img_*.png 底图，空目录不抛错）。
-  function pruneOrphanItemAssets(extraReferencedFiles = []) {
+  // 安全清理无任何画布/窗口引用的孤立 item_*.png（绝不触碰 img_*.png 底图，空目录不抛错，支持 minAgeMs 宽限期）。
+  function pruneOrphanItemAssets(extraReferencedFiles = [], opts = {}) {
     if (!fs.existsSync(assetsDir)) return 0;
+    const minAgeMs = Number.isFinite(opts && opts.minAgeMs) && opts.minAgeMs > 0 ? opts.minAgeMs : 0;
+    const now = Date.now();
     const refs = new Set();
     if (extraReferencedFiles && typeof extraReferencedFiles[Symbol.iterator] === 'function') {
       for (const rel of extraReferencedFiles) {
@@ -213,10 +221,16 @@ function createCanvasStore({ baseDir } = {}) {
       for (const f of fs.readdirSync(assetsDir)) {
         if (!/^item_[a-zA-Z0-9_-]+\.png$/.test(f)) continue;
         const rel = `assets/${f}`;
-        if (!refs.has(rel)) {
-          unlinkSafe(path.join(assetsDir, f));
-          removed++;
+        if (refs.has(rel)) continue;
+        const abs = path.join(assetsDir, f);
+        if (minAgeMs > 0) {
+          try {
+            const st = fs.statSync(abs);
+            if (now - st.mtimeMs < minAgeMs) continue;
+          } catch { continue; }
         }
+        unlinkSafe(abs);
+        removed++;
       }
     } catch { /* 忽略 */ }
     return removed;
@@ -287,10 +301,18 @@ function createCanvasStore({ baseDir } = {}) {
     const idx = loadIndex();
     const prev = idx.canvases[meta.id] || null;
     const now = Date.now();
+    const keepCustomTitle = !!(prev && prev.titleCustomized && meta.titleCustomized === undefined);
+    const title = keepCustomTitle
+      ? prev.title
+      : (meta.title || (prev && prev.title) || defaultBoardTitle(now));
+    const titleCustomized = keepCustomTitle
+      ? true
+      : (typeof meta.titleCustomized === 'boolean' ? meta.titleCustomized : !!(prev && prev.titleCustomized));
     const record = {
       id: meta.id,
       kind: 'board',
-      title: meta.title || (prev && prev.title) || defaultBoardTitle(now),
+      title,
+      titleCustomized,
       status: meta.status || (prev && prev.status) || 'pinned',
       createdAt: (prev && prev.createdAt) || meta.createdAt || now,
       updatedAt: now,
@@ -304,6 +326,7 @@ function createCanvasStore({ baseDir } = {}) {
       itemCount: persistable.length,
       textPreview: extractTextPreview(persistable),
       thumbFile: meta.thumbFile !== undefined ? meta.thumbFile : (prev ? prev.thumbFile : null),
+      thumbUpdatedAt: prev && Number.isFinite(prev.thumbUpdatedAt) ? prev.thumbUpdatedAt : null,
       storeKey: null,
     };
 
@@ -320,10 +343,18 @@ function createCanvasStore({ baseDir } = {}) {
     const idx = loadIndex();
     const prev = idx.canvases[meta.id] || null;
     const now = Date.now();
+    const keepCustomTitle = !!(prev && prev.titleCustomized && meta.titleCustomized === undefined);
+    const title = keepCustomTitle
+      ? prev.title
+      : (meta.title || (prev && prev.title) || defaultImageTitle(now));
+    const titleCustomized = keepCustomTitle
+      ? true
+      : (typeof meta.titleCustomized === 'boolean' ? meta.titleCustomized : !!(prev && prev.titleCustomized));
     const record = {
       id: meta.id,
       kind: 'image',
-      title: meta.title || (prev && prev.title) || defaultImageTitle(now),
+      title,
+      titleCustomized,
       status: meta.status || (prev && prev.status) || 'pinned',
       createdAt: (prev && prev.createdAt) || meta.createdAt || now,
       updatedAt: now,
@@ -339,6 +370,7 @@ function createCanvasStore({ baseDir } = {}) {
       itemCount: persistable.length,
       textPreview: extractTextPreview(persistable),
       thumbFile: meta.thumbFile !== undefined ? meta.thumbFile : (prev ? prev.thumbFile : null),
+      thumbUpdatedAt: prev && Number.isFinite(prev.thumbUpdatedAt) ? prev.thumbUpdatedAt : null,
       storeKey: null,
     };
 
@@ -374,13 +406,45 @@ function createCanvasStore({ baseDir } = {}) {
     return saveBoardMeta(id, { ...finalPatch, status: 'archived', clickThrough: false });
   }
 
-  function saveThumb(id, pngBuffer) {
+  // 重命名画布标题：空串按 createdAt / storeKey 恢复默认标题；不篡改业务 updatedAt。
+  function renameCanvas(id, rawTitle) {
+    if (!id) return null;
+    const idx = loadIndex();
+    const prev = idx.canvases[id];
+    if (!prev) return null;
+    const trimmed = String(rawTitle === null || rawTitle === undefined ? '' : rawTitle).trim().slice(0, 120);
+    let nextTitle;
+    let nextCustomized;
+    if (trimmed) {
+      nextTitle = trimmed;
+      nextCustomized = true;
+    } else {
+      nextCustomized = false;
+      if (prev.kind === 'image') nextTitle = defaultImageTitle(prev.createdAt || Date.now());
+      else if (prev.kind === 'window') nextTitle = defaultWindowTitle(prev.storeKey);
+      else nextTitle = defaultBoardTitle(prev.createdAt || Date.now());
+    }
+    const next = {
+      ...prev,
+      title: nextTitle,
+      titleCustomized: nextCustomized,
+    };
+    idx.canvases[id] = next;
+    flushIndex();
+    return { ...next };
+  }
+
+  function saveThumb(id, pngBuffer, opts = {}) {
     if (!id || !Buffer.isBuffer(pngBuffer) || pngBuffer.length === 0) return false;
     const idx = loadIndex();
     if (!idx.canvases[id]) return false;
     writeFileAtomic(thumbFileOf(id), pngBuffer);
+    const now = Date.now();
     idx.canvases[id].thumbFile = `thumbs/${id}.png`;
-    idx.canvases[id].updatedAt = Date.now();
+    idx.canvases[id].thumbUpdatedAt = now;
+    if (opts && opts.touchUpdatedAt === true) {
+      idx.canvases[id].updatedAt = now;
+    }
     flushIndex();
     return true;
   }
@@ -392,29 +456,52 @@ function createCanvasStore({ baseDir } = {}) {
   }
 
   // 同步既有窗口标注的轻量元数据到统一索引（原完整标注继续保留在 data/annotations.json）。
-  function syncWindowMeta(storeKey, items) {
+  // 引入 contentHash 平滑判定变更：未变不刷 updatedAt/不清缩略图，真变更失效并清理旧缩略图，清空调用 deleteCanvas。
+  function syncWindowMeta(storeKey, items, opts = {}) {
     if (!storeKey) return null;
     const id = windowIdOf(storeKey);
     const persistable = filterPersistable(items);
     const idx = loadIndex();
     if (persistable.length === 0) {
-      if (Object.prototype.hasOwnProperty.call(idx.canvases, id)) {
-        delete idx.canvases[id];
-        flushIndex();
-      }
+      deleteCanvas(id);
       return null;
     }
-    const prev = idx.canvases[id];
+    const prev = idx.canvases[id] || null;
+    const nextHash = crypto.createHash('sha1').update(JSON.stringify(persistable)).digest('hex').slice(0, 12);
+    const nextPreview = extractTextPreview(persistable);
+
+    if (prev && prev.contentHash === nextHash) {
+      return { ...prev };
+    }
+    if (
+      prev
+      && prev.contentHash === undefined
+      && prev.itemCount === persistable.length
+      && (prev.textPreview || '') === nextPreview
+    ) {
+      // 旧版索引升级平滑补写 contentHash，保留原 updatedAt / thumbFile / titleCustomized
+      idx.canvases[id] = { ...prev, contentHash: nextHash };
+      flushIndex();
+      return { ...idx.canvases[id] };
+    }
+
     const now = Date.now();
-    const sep = String(storeKey).indexOf('|');
-    const title = sep >= 0 ? (String(storeKey).slice(sep + 1) || String(storeKey).slice(0, sep)) : String(storeKey);
+    const initTs = Number.isFinite(opts && opts.initialTimestamp) && opts.initialTimestamp > 0
+      ? opts.initialTimestamp
+      : now;
+    const contentChanged = !!prev;
+    if (contentChanged) {
+      unlinkSafe(thumbFileOf(id));
+    }
+    const title = (prev && prev.titleCustomized && prev.title) ? prev.title : defaultWindowTitle(storeKey);
     const record = {
       id,
       kind: 'window',
       title,
+      titleCustomized: !!(prev && prev.titleCustomized),
       status: 'pinned',
-      createdAt: (prev && prev.createdAt) || now,
-      updatedAt: now,
+      createdAt: (prev && prev.createdAt) || initTs,
+      updatedAt: prev ? now : initTs,
       bg: 'transparent',
       canvasSize: null,
       windowBounds: null,
@@ -423,8 +510,10 @@ function createCanvasStore({ baseDir } = {}) {
       alwaysOnTop: true,
       clickThrough: false,
       itemCount: persistable.length,
-      textPreview: extractTextPreview(persistable),
+      textPreview: nextPreview,
+      contentHash: nextHash,
       thumbFile: null,
+      thumbUpdatedAt: null,
       storeKey: String(storeKey),
     };
     idx.canvases[id] = record;
@@ -436,8 +525,10 @@ function createCanvasStore({ baseDir } = {}) {
     baseDir,
     generateBoardId,
     generateImageId,
+    windowIdOf,
     defaultBoardTitle,
     defaultImageTitle,
+    defaultWindowTitle,
     filterPersistable,
     extractTextPreview,
     getCanvasMeta,
@@ -455,6 +546,7 @@ function createCanvasStore({ baseDir } = {}) {
     saveImagePin,
     saveBoardMeta,
     saveCanvasMeta: saveBoardMeta,
+    renameCanvas,
     archiveBoard,
     deleteCanvas,
     saveThumb,
@@ -467,8 +559,10 @@ module.exports = {
   createCanvasStore,
   defaultBoardTitle,
   defaultImageTitle,
+  defaultWindowTitle,
   generateBoardId,
   generateImageId,
+  windowIdOf,
   filterPersistable,
   extractItemAssetFiles,
   extractTextPreview,

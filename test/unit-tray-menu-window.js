@@ -103,6 +103,27 @@ if (typeof api.createWarmMenuSurface === 'function') {
   check('reopen restores input and opacity without another compositor show',
     calls.slice(-3).some(([name, value]) => name === 'ignore' && value === false)
       && calls.slice(-3).some(([name, value]) => name === 'opacity' && value === 1));
+
+  // 当窗口提供 setMinimumSize 时，open 变更尺寸前必须先重置为 (1,1) 防 Windows 锁死缩小
+  const shrinkCalls = [];
+  const winWithMin = {
+    setMinimumSize: (w, h) => shrinkCalls.push(['minSize', w, h]),
+    setBounds: (b) => shrinkCalls.push(['bounds', b]),
+    setOpacity: () => {},
+    setIgnoreMouseEvents: () => {},
+    showInactive: () => {},
+    focus: () => {},
+    blur: () => {},
+    isFocused: () => false,
+  };
+  const s2 = api.createWarmMenuSurface({ win: winWithMin });
+  s2.warm();
+  s2.open({ x: 10, y: 20, width: 200, height: 320 });
+  s2.open({ x: 10, y: 20, width: 200, height: 280 });
+  const minIdx = shrinkCalls.findIndex((c) => c[0] === 'minSize' && c[1] === 1 && c[2] === 1);
+  const bndIdx = shrinkCalls.findIndex((c) => c[0] === 'bounds');
+  check('open resets minimum size to (1,1) before setBounds to avoid Windows shrink lock',
+    minIdx !== -1 && minIdx < bndIdx && shrinkCalls.filter((c) => c[0] === 'minSize').length === 2);
 }
 
 console.log(fails === 0 ? 'ALL PASS' : fails + ' FAILED');

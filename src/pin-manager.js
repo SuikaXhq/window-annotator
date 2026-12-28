@@ -137,7 +137,7 @@ function createPinManager({
   }
 
   function saveItems(b, items) {
-    if (!b) return;
+    if (!b || b.deleted) return;
     const persistable = canvasStore.filterPersistable(items);
     b.items = persistable;
     if (b.kind === 'image') {
@@ -148,7 +148,7 @@ function createPinManager({
   }
 
   function saveThumb(b, dataURL) {
-    if (!b || !dataURL) return false;
+    if (!b || b.deleted || !dataURL) return false;
     const buf = decodeDataUrlPng(dataURL);
     if (!buf) return false;
     return canvasStore.saveThumb(b.id, buf);
@@ -249,6 +249,7 @@ function createPinManager({
       zoomSessionTimer: null,
       metaSaveTimer: null,    // 滚轮缩放/透明防抖落盘定时器，避免高频同步写盘卡顿
       archiving: false,
+      deleted: false,
       flushedForClose: false,
       ready: false,
     };
@@ -321,14 +322,44 @@ function createPinManager({
     if (typeof isGlobalHidden === 'function' && isGlobalHidden() && typeof onResumeVisibility === 'function') {
       onResumeVisibility();
     }
-    const { cursor, workArea } = workAreaAtCursor();
+    const { workArea } = workAreaAtCursor();
     const existingBounds = Array.from(boards.values())
-      .filter((b) => b.win && !b.win.isDestroyed())
+      .filter((b) => b.win && !b.win.isDestroyed() && !b.deleted)
       .map((b) => b.bounds);
-    const canvasSize = opts.canvasSize ? { ...opts.canvasSize } : { ...boardGeom.DEFAULT_CANVAS };
-    const bounds = opts.bounds
-      ? boardGeom.clampBoundsToWorkArea(opts.bounds, workArea)
-      : boardGeom.initialBoardBounds(cursor, workArea, existingBounds, canvasSize);
+    const canvasSize = opts.canvasSize
+      ? {
+          width: Math.max(boardGeom.MIN_CANVAS.width, Math.round(opts.canvasSize.width)),
+          height: Math.max(boardGeom.MIN_CANVAS.height, Math.round(opts.canvasSize.height)),
+        }
+      : { ...boardGeom.DEFAULT_CANVAS };
+    const zoom = boardGeom.clampZoom(Number.isFinite(opts.zoom) ? opts.zoom : 1, canvasSize.width, canvasSize.height);
+    const winSize = boardGeom.windowSizeFromCanvas(canvasSize.width, canvasSize.height, zoom);
+
+    let bounds;
+    if (opts.bounds) {
+      bounds = boardGeom.positionBoundsInWorkArea({
+        x: Math.round(opts.bounds.x),
+        y: Math.round(opts.bounds.y),
+        width: opts.bounds.width ? Math.round(opts.bounds.width) : winSize.width,
+        height: opts.bounds.height ? Math.round(opts.bounds.height) : winSize.height,
+      }, workArea);
+    } else {
+      // 按 winSize 在光标所在工作区居中并按阶梯错开，走纯位置钳制防单边压扁变形
+      let x = Math.round(workArea.x + (workArea.width - winSize.width) / 2);
+      let y = Math.round(workArea.y + (workArea.height - winSize.height) / 2);
+      for (let step = 0; step < 12; step++) {
+        const collided = existingBounds.some((eb) => eb && Math.abs(eb.x - x) < 12 && Math.abs(eb.y - y) < 12);
+        if (!collided) break;
+        x += boardGeom.CASCADE_STEP;
+        y += boardGeom.CASCADE_STEP;
+        if (x + winSize.width > workArea.x + workArea.width || y + winSize.height > workArea.y + workArea.height) {
+          x = workArea.x + 32 + ((step * boardGeom.CASCADE_STEP) % Math.max(1, workArea.width - winSize.width - 32));
+          y = workArea.y + 32 + ((step * boardGeom.CASCADE_STEP) % Math.max(1, workArea.height - winSize.height - 32));
+        }
+      }
+      bounds = boardGeom.positionBoundsInWorkArea({ x, y, width: winSize.width, height: winSize.height }, workArea);
+    }
+
     const now = Date.now();
     const initialItems = Array.isArray(opts.items) ? canvasStore.filterPersistable(opts.items) : [];
     const b = spawnBoardWindow({
@@ -336,9 +367,9 @@ function createPinManager({
       kind: 'board',
       title: opts.title || canvasStore.defaultBoardTitle(now),
       createdAt: now,
-      canvasSize: { width: bounds.width, height: bounds.height },
+      canvasSize,
       bounds,
-      zoom: 1,
+      zoom,
       opacity: 1,
       alwaysOnTop: true,
       clickThrough: false,
@@ -487,14 +518,22 @@ function createPinManager({
 
   // 从存储恢复/重新打开指定历史画布（支持 board 与 image，兼供重启恢复与子项目 C 历史库复用）。
   function openBoard(id, opts = {}) {
+    const inactive = opts.inactive !== undefined ? !!opts.inactive : true;
+    // 用户主动钉回/切回（inactive=false）时若处于全局隐藏态，先恢复全部可见，避免点完看不见。
+    if (!inactive && typeof isGlobalHidden === 'function' && isGlobalHidden() && typeof onResumeVisibility === 'function') {
+      onResumeVisibility();
+    }
+
     const existing = boards.get(id);
-    if (existing && existing.win && !existing.win.isDestroyed()) {
+    if (existing && !existing.deleted && existing.win && !existing.win.isDestroyed()) {
       if (existing.clickThrough) {
         existing.clickThrough = false;
         existing.win.setIgnoreMouseEvents(false);
+        canvasStore.saveBoardMeta(id, { clickThrough: false });
       }
       existing.win.show();
       existing.visible = true;
+      if (typeof existing.win.moveTop === 'function') existing.win.moveTop();
       existing.win.focus();
       emitStateChanged();
       return existing;
@@ -541,7 +580,7 @@ function createPinManager({
         clickThrough: opts.resetClickThrough ? false : !!meta.clickThrough,
         items,
         initialMode: opts.initialMode || 'view',
-        inactive: opts.inactive !== undefined ? opts.inactive : true,
+        inactive,
       });
     }
 
@@ -553,7 +592,7 @@ function createPinManager({
       ? { x: meta.windowBounds.x, y: meta.windowBounds.y, width: winSize.width, height: winSize.height }
       : { x: 200, y: 150, width: winSize.width, height: winSize.height };
     const workArea = workAreaForBounds(rawBounds);
-    const bounds = boardGeom.clampBoundsToWorkArea(rawBounds, workArea);
+    const bounds = boardGeom.positionBoundsInWorkArea(rawBounds, workArea);
 
     if (meta.status !== 'pinned') {
       canvasStore.saveBoardMeta(id, { status: 'pinned', windowBounds: bounds, clickThrough: false });
@@ -572,7 +611,7 @@ function createPinManager({
       clickThrough: opts.resetClickThrough ? false : !!meta.clickThrough,
       items,
       initialMode: opts.initialMode || 'view',
-      inactive: opts.inactive !== undefined ? opts.inactive : true,
+      inactive,
     });
   }
 
@@ -610,11 +649,11 @@ function createPinManager({
 
   // 防抖写盘元数据：避免滚轮高频触发同步 fs.writeFileSync + renameSync 阻塞主进程造成缩放顿挫。
   function scheduleMetaSave(b, delay = 400) {
-    if (!b) return;
+    if (!b || b.deleted) return;
     if (b.metaSaveTimer) clearTimeout(b.metaSaveTimer);
     b.metaSaveTimer = setTimeout(() => {
       b.metaSaveTimer = null;
-      if (!boards.has(b.id)) return;
+      if (b.deleted || !boards.has(b.id)) return;
       canvasStore.saveBoardMeta(b.id, {
         windowBounds: b.bounds,
         canvasSize: b.canvasSize,
@@ -703,7 +742,7 @@ function createPinManager({
   }
 
   function endDrag(b) {
-    if (!b || !b.drag) return;
+    if (!b || !b.drag || b.deleted) return;
     const d = b.drag;
     b.drag = null;
     if (b.win && !b.win.isDestroyed()) {
@@ -963,7 +1002,7 @@ function createPinManager({
 
   async function closeOrArchiveBoard(id) {
     const b = boards.get(id);
-    if (!b || b.archiving) return;
+    if (!b || b.archiving || b.deleted) return;
     b.archiving = true;
     clearBoardTimers(b);
     try {
@@ -971,6 +1010,8 @@ function createPinManager({
         b.bounds = b.win.getBounds();
       }
       const flushed = await flushBoard(b, 'archive');
+      // 彻底删除竞态防护：若等待 flush 期间已触发 destroyBoardWithoutArchive，绝不回写磁盘。
+      if (b.deleted) return;
       const persistable = canvasStore.filterPersistable(flushed.items);
       b.items = persistable;
       if (b.kind === 'image') {
@@ -991,10 +1032,57 @@ function createPinManager({
     }
   }
 
+  // 无归档直接销毁活跃桌面画布（专供历史库「彻底删除」调用，彻底阻断在途 flush/blur/IPC 写回复活）。
+  function destroyBoardWithoutArchive(id) {
+    const b = boards.get(id);
+    if (!b) return false;
+    b.deleted = true;
+    b.archiving = true;
+    b.flushedForClose = true;
+    b.drag = null;
+    clearBoardTimers(b);
+    boards.delete(id);
+    if (b.win && !b.win.isDestroyed()) b.win.destroy();
+    emitStateChanged();
+    return true;
+  }
+
+  // 一键静默归档并销毁全部当前活跃桌面画布（释放渲染进程内存，空画板自动丢弃）。
+  async function archiveAllBoards() {
+    if (quitPhase !== 'idle') return { archived: 0, discarded: 0 };
+    const targets = Array.from(boards.values())
+      .filter((b) => b && !b.archiving && !b.deleted && b.win && !b.win.isDestroyed());
+    if (targets.length === 0) return { archived: 0, discarded: 0 };
+    let archived = 0;
+    let discarded = 0;
+    await Promise.all(targets.map(async (b) => {
+      await closeOrArchiveBoard(b.id);
+      if (b.deleted) return;
+      if (canvasStore.getCanvasMeta(b.id)) archived++;
+      else discarded++;
+    }));
+    return { archived, discarded };
+  }
+
+  function updateBoardTitle(id, title) {
+    const b = boards.get(id);
+    if (!b || b.deleted) return false;
+    b.title = title;
+    return true;
+  }
+
+  function getActiveBoardCount() {
+    let count = 0;
+    for (const b of boards.values()) {
+      if (b && !b.deleted && b.win && !b.win.isDestroyed()) count++;
+    }
+    return count;
+  }
+
   // 在 app.on('before-quit', e) 中调用：同步检查状态机，异步冲刷全部活跃白板与贴图并保持 pinned。
   function handleBeforeQuit(event, quitFn) {
     if (quitPhase === 'flushed') return false;
-    const alive = Array.from(boards.values()).filter((b) => b.win && !b.win.isDestroyed());
+    const alive = Array.from(boards.values()).filter((b) => b && !b.archiving && !b.deleted && b.win && !b.win.isDestroyed());
     if (alive.length === 0) {
       quitPhase = 'flushed';
       return false;
@@ -1008,6 +1096,7 @@ function createPinManager({
       try {
         if (b.win && !b.win.isDestroyed()) b.bounds = b.win.getBounds();
         const flushed = await flushBoard(b, 'quit');
+        if (b.deleted) return;
         const persistable = canvasStore.filterPersistable(flushed.items);
         b.items = persistable;
         if (b.kind === 'image') {
@@ -1092,6 +1181,10 @@ function createPinManager({
     handleExport,
     resolveFlush,
     closeOrArchiveBoard,
+    destroyBoardWithoutArchive,
+    archiveAllBoards,
+    updateBoardTitle,
+    getActiveBoardCount,
     handleBeforeQuit,
     setGlobalHidden,
     getQuitPhase: () => quitPhase,

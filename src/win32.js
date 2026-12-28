@@ -21,6 +21,7 @@ const GetWindowRect = user32.func('bool GetWindowRect(int64 hwnd, _Out_ RECT *re
 const GetWindowTextW = user32.func('int GetWindowTextW(int64 hwnd, void *buf, int max)');
 const GetWindowThreadProcessId = user32.func('uint32 GetWindowThreadProcessId(int64 hwnd, _Out_ U32BOX *pid)');
 const SetForegroundWindow = user32.func('bool SetForegroundWindow(int64 hwnd)');
+const ShowWindow = user32.func('bool ShowWindow(int64 hwnd, int nCmdShow)');
 const OpenProcess = kernel32.func('int64 OpenProcess(uint32 access, bool inherit, uint32 pid)');
 const CloseHandle = kernel32.func('bool CloseHandle(int64 h)');
 const QueryFullProcessImageNameW = kernel32.func('bool QueryFullProcessImageNameW(int64 h, uint32 flags, void *buf, _Inout_ U32BOX *size)');
@@ -84,8 +85,97 @@ function getWindowInfo(hwnd) {
   return { title, exe, pid: pid.v || 0 };
 }
 
+const SW_RESTORE = 9;
+
 function setForegroundWindow(hwnd) {
   return SetForegroundWindow(hwnd);
+}
+
+// 唤醒指定窗口并置前：若处于最小化态先 ShowWindow(SW_RESTORE)，再 SetForegroundWindow。
+function restoreAndFocusWindow(hwnd) {
+  if (!IsWindow(hwnd)) return false;
+  if (IsIconic(hwnd)) ShowWindow(hwnd, SW_RESTORE);
+  return !!SetForegroundWindow(hwnd);
+}
+
+function queryExeNameByPid(pid) {
+  if (!pid) return '';
+  const h = OpenProcess(0x1000 /* PROCESS_QUERY_LIMITED_INFORMATION */, false, pid);
+  if (BigInt(h) === 0n) return '';
+  let exe = '';
+  try {
+    const pbuf = Buffer.alloc(2080);
+    const size = { v: 1040 };
+    if (QueryFullProcessImageNameW(h, 0, pbuf, size)) {
+      exe = pbuf.toString('utf16le', 0, size.v * 2).split('\\').pop() || '';
+    }
+  } finally {
+    CloseHandle(h);
+  }
+  return exe;
+}
+
+// 枚举当前桌面顶层业务窗口（包含最小化窗口，供历史库探测窗口标注目标程序是否在线）。
+// 先过滤无标题窗并通过 pidExeCache 避免重复 OpenProcess 开销；titleBuf 采用 1024 字节对齐 getWindowInfo。
+function enumTopWindows({ excludeHwnds = [] } = {}) {
+  const excludeSet = new Set(
+    (Array.isArray(excludeHwnds) ? excludeHwnds : [])
+      .filter((h) => h !== null && h !== undefined)
+      .map((h) => hkey(h))
+  );
+  const out = [];
+  const pidExeCache = new Map();
+  const classBuf = Buffer.alloc(512);
+  const titleBuf = Buffer.alloc(1024);
+  let hwnd = GetTopWindow(0);
+  let steps = 0;
+
+  while (hwnd && BigInt(hwnd) !== 0n && steps < 500) {
+    steps++;
+    const cur = hwnd;
+    hwnd = GetWindow(cur, GW_HWNDNEXT);
+
+    const key = hkey(cur);
+    if (excludeSet.has(key)) continue;
+    if (!IsWindow(cur) || !IsWindowVisible(cur)) continue;
+
+    // 过滤 UWP 挂起窗或位于其它虚拟桌面的窗口
+    const cloak = {};
+    if (DwmGetWindowAttribute(cur, 14, cloak, 4) === 0 && (cloak.left | 0) !== 0) continue;
+
+    // 先检查标题长度，无标题系统辅助窗直接跳过以省掉 OpenProcess
+    const tn = GetWindowTextW(cur, titleBuf, 512);
+    if (tn <= 0) continue;
+
+    const exStyle = GetWindowLongW(cur, GWL_EXSTYLE);
+    if ((exStyle & WS_EX_TRANSPARENT) !== 0) continue;
+
+    const cn = GetClassNameW(cur, classBuf, 256);
+    const className = cn > 0 ? classBuf.toString('utf16le', 0, cn * 2) : '';
+    if (IGNORED_CLASSES.has(className) || TASKBAR_CLASSES.has(className)) continue;
+
+    const pid = {};
+    GetWindowThreadProcessId(cur, pid);
+    if (!pid.v) continue;
+    let exe;
+    if (pidExeCache.has(pid.v)) {
+      exe = pidExeCache.get(pid.v);
+    } else {
+      exe = queryExeNameByPid(pid.v);
+      pidExeCache.set(pid.v, exe);
+    }
+    if (!exe) continue;
+
+    const title = titleBuf.toString('utf16le', 0, tn * 2);
+    out.push({
+      hwnd: BigInt(cur),
+      exe,
+      title,
+      minimized: !!IsIconic(cur),
+    });
+  }
+
+  return out;
 }
 
 // 沿 Win32 Z 序从顶到底枚举当前可见、非最小化、非 cloaked 的顶层窗口矩形（物理像素）。
@@ -162,5 +252,6 @@ function enumVisibleWindows({ excludeHwnds = [], includeHwnds = [] } = {}) {
 // 全局滚轮钩子已废弃移除,少挂一个系统级 hook,后台更轻。
 
 module.exports = {
-  getForegroundWindow, getWindowState, getWindowInfo, setForegroundWindow, enumVisibleWindows, hkey, same,
+  getForegroundWindow, getWindowState, getWindowInfo, setForegroundWindow,
+  restoreAndFocusWindow, enumVisibleWindows, enumTopWindows, hkey, same,
 };
