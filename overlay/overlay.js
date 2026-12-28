@@ -33,6 +33,9 @@ const moreToggle = document.getElementById('more-toggle');
 const morePanel = document.getElementById('more-panel');
 const undoBtn = document.getElementById('undo');
 const redoBtn = document.getElementById('redo');
+const arrowBtn = document.getElementById('arrow-btn');
+const arrowBtnIcon = document.getElementById('arrow-btn-icon');
+const arrowPopover = document.getElementById('arrow-popover');
 const shapeBtn = document.getElementById('shape-btn');
 const shapeBtnIcon = document.getElementById('shape-btn-icon');
 const shapePopover = document.getElementById('shape-popover');
@@ -49,8 +52,10 @@ const clearConfirmText = document.getElementById('clear-confirm-text');
 const clearConfirmCancel = document.getElementById('clear-confirm-cancel');
 const clearConfirmOk = document.getElementById('clear-confirm-ok');
 
-const SHAPE_TOOLS = ['rect', 'ellipse', 'line'];
-let activeShape = 'rect';   // 主栏形状合并槽位当前记忆的形状：'rect' | 'ellipse' | 'line'
+const LINE_TOOLS = ['arrow', 'line'];
+const SHAPE_TOOLS = ['rect', 'ellipse'];
+let activeLineTool = 'arrow'; // 主栏线条合并槽位当前记忆：'arrow' | 'line'
+let activeShape = 'rect';     // 主栏形状合并槽位当前记忆：'rect' | 'ellipse'
 
 let mode = 'view';          // view | draw
 let surfaceKind = 'window'; // 'window'（透明窗口标注）| 'board'（独立纯白悬浮白板）| 'image'（独立悬浮图片贴图）
@@ -327,7 +332,8 @@ function makePath(item) {
   const sw = drawGeom.strokeWidthOf(item);
   p.setAttribute('stroke-width', String(sw));
   if (item.type === 'pen') {
-    p.setAttribute('d', drawGeom.smoothPath(item.points));
+    if (item.sharpMiter) p.setAttribute('class', 'rect-clean');
+    p.setAttribute('d', item.sharp ? drawGeom.sharpPath(item.points) : drawGeom.smoothPath(item.points));
   } else if (item.type === 'hl') {
     p.setAttribute('d', item.from ? drawGeom.hlBandPath(item) : drawGeom.smoothPath(item.points));
   } else if (item.type === 'line') {
@@ -1274,8 +1280,8 @@ window.addEventListener('keydown', (e) => {
       closeClearConfirm();
       return;
     }
-    if (shapePopover && shapePopover.classList.contains('open')) {
-      closeShapePopover();
+    if ((arrowPopover && arrowPopover.classList.contains('open')) || (shapePopover && shapePopover.classList.contains('open'))) {
+      closeAllToolPopovers();
       return;
     }
     if (regionShotArm) {
@@ -1513,7 +1519,7 @@ window.addEventListener('wheel', (e) => {
     return;
   }
   if (wheelMode === 'zoom') {
-    if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #shape-popover, #clear-confirm, #more-panel, .editing')) return;
+    if (e.target.closest && e.target.closest('#toolbar, #sub-toolbar, #arrow-popover, #shape-popover, #clear-confirm, #more-panel, .editing')) return;
     if (!e.deltaY) return;
     const it = zoomItemAt(e);
     if (!it) { showInkBadge('请将鼠标移到要缩放的标注上或附近'); return; }
@@ -1569,7 +1575,7 @@ function showToolbar() {
   toolbar.classList.add('shown');
 }
 function hideToolbar() {
-  closeShapePopover();
+  closeAllToolPopovers();
   closeClearConfirm();
   if (!toolbar.classList.contains('shown')) return;
   closeMorePanel();
@@ -1590,27 +1596,44 @@ function placeInkAfterPop() {
   placeInkTimer = setTimeout(go, 620);
 }
 
-/* ---------- 形状合并槽位与悬停展开菜单 ---------- */
+/* ---------- 线条（箭头/直线）与形状（方框/椭圆）合并槽位及悬停展开菜单 ---------- */
 
+const LINE_ICONS = {
+  arrow: '↗',
+  line: '<svg class="ic" viewBox="0 0 24 24"><path d="M5 19L19 5"/></svg>',
+};
+const LINE_TITLES = {
+  arrow: '线条：箭头 (2) · 悬停切换直线',
+  line: '线条：直线 (L) · 悬停切换箭头',
+};
 const SHAPE_ICONS = {
   rect: '▭',
   ellipse: '<svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg>',
-  line: '<svg class="ic" viewBox="0 0 24 24"><path d="M5 19L19 5"/></svg>',
 };
 const SHAPE_TITLES = {
-  rect: '形状：方框 (3) · 悬停切换椭圆 / 直线',
-  ellipse: '形状：椭圆/正圆 (O) · 悬停切换方框 / 直线',
-  line: '形状：直线 (L) · 悬停切换方框 / 椭圆',
+  rect: '形状：方框 (3) · 悬停切换椭圆',
+  ellipse: '形状：椭圆/正圆 (O) · 悬停切换方框',
 };
+
+function syncLineBtn() {
+  if (arrowBtn) {
+    arrowBtn.dataset.line = activeLineTool;
+    arrowBtn.title = LINE_TITLES[activeLineTool] || LINE_TITLES.arrow;
+  }
+  if (arrowBtnIcon) arrowBtnIcon.innerHTML = LINE_ICONS[activeLineTool] || LINE_ICONS.arrow;
+  if (arrowPopover) {
+    arrowPopover.querySelectorAll('[data-line-opt]').forEach((b) => {
+      b.classList.toggle('active', b.dataset.lineOpt === activeLineTool);
+    });
+  }
+}
 
 function syncShapeBtn() {
   if (shapeBtn) {
     shapeBtn.dataset.shape = activeShape;
     shapeBtn.title = SHAPE_TITLES[activeShape] || SHAPE_TITLES.rect;
   }
-  if (shapeBtnIcon) {
-    shapeBtnIcon.innerHTML = SHAPE_ICONS[activeShape] || SHAPE_ICONS.rect;
-  }
+  if (shapeBtnIcon) shapeBtnIcon.innerHTML = SHAPE_ICONS[activeShape] || SHAPE_ICONS.rect;
   if (shapePopover) {
     shapePopover.querySelectorAll('[data-shape-opt]').forEach((b) => {
       b.classList.toggle('active', b.dataset.shapeOpt === activeShape);
@@ -1618,63 +1641,90 @@ function syncShapeBtn() {
   }
 }
 
-let shapeCloseTimer = null;
-function openShapePopover() {
-  if (!shapePopover || !shapeBtn || mode !== 'draw') return;
-  clearTimeout(shapeCloseTimer);
-  closeClearConfirm();
-  const br = shapeBtn.getBoundingClientRect();
-  const half = Math.max(70, (shapePopover.offsetWidth || 180) / 2);
-  const left = Math.max(half + 8, Math.min(window.innerWidth - half - 8, br.left + br.width / 2));
-  shapePopover.style.left = Math.round(left) + 'px';
-  shapePopover.style.top = Math.round(br.bottom + 6) + 'px';
-  shapePopover.classList.add('open');
-  shapePopover.setAttribute('aria-hidden', 'false');
-}
-function closeShapePopover() {
-  clearTimeout(shapeCloseTimer);
-  if (!shapePopover) return;
-  shapePopover.classList.remove('open');
-  shapePopover.setAttribute('aria-hidden', 'true');
-}
-function scheduleCloseShapePopover() {
-  clearTimeout(shapeCloseTimer);
-  shapeCloseTimer = setTimeout(closeShapePopover, 160);
+const popoverCloseTimers = new Map();
+
+function closeToolPopover(pop) {
+  if (!pop) return;
+  clearTimeout(popoverCloseTimers.get(pop));
+  popoverCloseTimers.delete(pop);
+  pop.classList.remove('open');
+  pop.setAttribute('aria-hidden', 'true');
 }
 
-if (shapeBtn && shapePopover) {
-  shapeBtn.addEventListener('mouseenter', openShapePopover);
-  shapeBtn.addEventListener('mouseleave', scheduleCloseShapePopover);
-  shapePopover.addEventListener('mouseenter', () => clearTimeout(shapeCloseTimer));
-  shapePopover.addEventListener('mouseleave', scheduleCloseShapePopover);
-  shapePopover.querySelectorAll('[data-shape-opt]').forEach((opt) => {
+function closeAllToolPopovers(except) {
+  for (const pop of [arrowPopover, shapePopover]) {
+    if (pop && pop !== except) closeToolPopover(pop);
+  }
+}
+
+function openToolPopover(trigger, pop) {
+  if (!trigger || !pop || mode !== 'draw') return;
+  clearTimeout(popoverCloseTimers.get(pop));
+  closeAllToolPopovers(pop);
+  closeClearConfirm();
+  const br = trigger.getBoundingClientRect();
+  const half = Math.max(58, (pop.offsetWidth || 130) / 2);
+  const left = Math.max(half + 8, Math.min(window.innerWidth - half - 8, br.left + br.width / 2));
+  pop.style.left = Math.round(left) + 'px';
+  pop.style.top = Math.round(br.bottom + 6) + 'px';
+  pop.classList.add('open');
+  pop.setAttribute('aria-hidden', 'false');
+}
+
+function scheduleCloseToolPopover(pop) {
+  if (!pop) return;
+  clearTimeout(popoverCloseTimers.get(pop));
+  popoverCloseTimers.set(pop, setTimeout(() => closeToolPopover(pop), 160));
+}
+
+function bindHoverPopover(trigger, pop, optAttr, validList, onPick) {
+  if (!trigger || !pop) return;
+  trigger.addEventListener('mouseenter', () => openToolPopover(trigger, pop));
+  trigger.addEventListener('mouseleave', () => scheduleCloseToolPopover(pop));
+  pop.addEventListener('mouseenter', () => clearTimeout(popoverCloseTimers.get(pop)));
+  pop.addEventListener('mouseleave', () => scheduleCloseToolPopover(pop));
+  pop.querySelectorAll(`[${optAttr}]`).forEach((opt) => {
     opt.addEventListener('click', (e) => {
       e.stopPropagation();
-      const s = opt.dataset.shapeOpt;
-      if (SHAPE_TOOLS.includes(s)) {
-        activeShape = s;
-        syncShapeBtn();
-        selectTool(s);
-      }
-      closeShapePopover();
+      const val = opt.getAttribute(optAttr);
+      if (validList.includes(val)) onPick(val);
+      closeToolPopover(pop);
     });
   });
-  document.addEventListener('pointerdown', (e) => {
-    if (!shapePopover.classList.contains('open')) return;
-    if (!e.target.closest('#shape-popover, #shape-btn')) closeShapePopover();
-  });
 }
+
+bindHoverPopover(arrowBtn, arrowPopover, 'data-line-opt', LINE_TOOLS, (val) => {
+  activeLineTool = val;
+  syncLineBtn();
+  selectTool(val);
+});
+bindHoverPopover(shapeBtn, shapePopover, 'data-shape-opt', SHAPE_TOOLS, (val) => {
+  activeShape = val;
+  syncShapeBtn();
+  selectTool(val);
+});
+document.addEventListener('pointerdown', (e) => {
+  if (arrowPopover && arrowPopover.classList.contains('open') && !e.target.closest('#arrow-popover, #arrow-btn')) {
+    closeToolPopover(arrowPopover);
+  }
+  if (shapePopover && shapePopover.classList.contains('open') && !e.target.closest('#shape-popover, #shape-btn')) {
+    closeToolPopover(shapePopover);
+  }
+});
 
 function selectTool(name) {
   finishEraserGesture();
   closeClearConfirm();
   tool = name;
-  if (SHAPE_TOOLS.includes(name)) {
+  if (LINE_TOOLS.includes(name)) {
+    activeLineTool = name;
+    syncLineBtn();
+  } else if (SHAPE_TOOLS.includes(name)) {
     activeShape = name;
     syncShapeBtn();
   }
   if (name !== 'select' && name !== 'note') clearNoteSelection();
-  const activeKey = SHAPE_TOOLS.includes(name) ? 'rect' : name;
+  const activeKey = LINE_TOOLS.includes(name) ? 'arrow' : SHAPE_TOOLS.includes(name) ? 'rect' : name;
   document.querySelectorAll('[data-tool]').forEach((b) => b.classList.toggle('active', b.dataset.tool === activeKey));
   svg.style.cursor = CURSORS[name] || 'crosshair';
   syncBodyClasses();
@@ -1684,10 +1734,8 @@ function selectTool(name) {
 }
 document.querySelectorAll('#toolbar [data-tool]').forEach((btn) => {
   btn.addEventListener('click', () => {
-    if (btn === shapeBtn) {
-      selectTool(activeShape);
-      return;
-    }
+    if (btn === arrowBtn) { selectTool(activeLineTool); return; }
+    if (btn === shapeBtn) { selectTool(activeShape); return; }
     selectTool(btn.dataset.tool);
   });
 });
@@ -1781,6 +1829,29 @@ function syncSubToolbarFromSelection() {
     if (show) visibleCount++;
   }
   subToolbar.classList.toggle('visible', mode === 'draw' && visibleCount > 0);
+  syncSubToolbarSeps();
+  requestAnimationFrame(syncSubToolbarSeps);
+}
+
+// 窄窗折行自适应去除每行行首的多余分隔竖线（仅摘除折到新行最左侧分区的 .has-sep，零回弹抖动）。
+function syncSubToolbarSeps() {
+  if (!subToolbar || !subToolbar.classList.contains('visible')) return;
+  const visibleParts = Array.from(subToolbar.querySelectorAll('.sub-part.show'));
+  if (!visibleParts.length) return;
+  // 先为除首个外的可见项置上分隔线完成自然折行布局，再精确剔除每一新行行首的分隔线
+  visibleParts.forEach((el, i) => el.classList.toggle('has-sep', i > 0));
+  let prevTop = visibleParts[0].offsetTop;
+  for (let i = 1; i < visibleParts.length; i++) {
+    const curTop = visibleParts[i].offsetTop;
+    if (Math.abs(curTop - prevTop) > 6) {
+      visibleParts[i].classList.remove('has-sep');
+      prevTop = curTop;
+    }
+  }
+}
+
+if (subToolbar && typeof window.ResizeObserver === 'function') {
+  new window.ResizeObserver(() => syncSubToolbarSeps()).observe(subToolbar);
 }
 
 function setWidthPreset(preset) {
@@ -1933,7 +2004,7 @@ function openClearConfirm() {
     showShotToast('当前画布没有可清空的内容');
     return;
   }
-  closeShapePopover();
+  closeAllToolPopovers();
   const inMore = !!(clearBtn && clearBtn.closest('#more-panel'));
   if (inMore) closeMorePanel();
   if (clearConfirmText) {
@@ -2115,7 +2186,10 @@ if (moreToggle && morePanel) {
     if (!event.target.closest('#more-panel, #more-toggle')) closeMorePanel();
   });
 }
-window.addEventListener('resize', applyToolbarTier);
+window.addEventListener('resize', () => {
+  applyToolbarTier();
+  syncSubToolbarSeps();
+});
 applyToolbarTier();
 
 let loupeFailSafe = null;
@@ -2173,7 +2247,7 @@ ipcRenderer.on('init', (e, data) => {
   initSeq++;
   pendingPasteReq = null;
   finishEraserGesture();
-  closeShapePopover();
+  closeAllToolPopovers();
   closeClearConfirm();
   history.reset();
   selectedId = null;
@@ -2306,7 +2380,8 @@ window.addEventListener('mousemove', (e) => {
   }
 });
 
-// 初始化形状槽位、二级属性条基态与历史按钮
+// 初始化线条/形状槽位、二级属性条基态与历史按钮
+syncLineBtn();
 syncShapeBtn();
 syncSubToolbarFromSelection();
 syncHistoryButtons();

@@ -165,6 +165,7 @@ body.view #ink-badge { display: none; }        /* 查看模式不调透明度,�
 /* 截图那一下:把工具条/二级条/选框/浮层/描边/提示牌全部硬藏(别进画面),抓完由 restoreToolbar 重播液态弹入复原 */
 body.shooting #toolbar,
 body.shooting #sub-toolbar,
+body.shooting #arrow-popover,
 body.shooting #shape-popover,
 body.shooting #clear-confirm,
 body.shooting #selection-svg,
@@ -202,19 +203,19 @@ body.shooting #board-hud { visibility: hidden !important; }
   transform: translateX(-50%) scaleX(.62) scaleY(.8);
 }
 
-/* 主栏形状合并按钮右下角微小展开提示角标 */
-#shape-btn.has-sub::after {
+/* 主栏合并按钮（线条/形状）右下角微小展开提示角标 */
+#toolbar button.has-sub::after {
   content: '';
   position: absolute; right: 3px; bottom: 3px;
   width: 0; height: 0; pointer-events: none;
   border-style: solid; border-width: 0 0 4.5px 4.5px;
   border-color: transparent transparent rgba(255,255,255,.65) transparent;
 }
-#shape-btn-icon { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
-#shape-btn-icon svg.ic { width: 16px; height: 16px; }
+#arrow-btn-icon, #shape-btn-icon { display: inline-flex; align-items: center; justify-content: center; line-height: 1; }
+#arrow-btn-icon svg.ic, #shape-btn-icon svg.ic { width: 16px; height: 16px; }
 
-/* 形状悬停展开菜单（鼠标悬停主栏形状按钮时浮出） */
-#shape-popover {
+/* 线条/形状悬停展开菜单（鼠标悬停主栏对应按钮时浮出） */
+.tool-popover {
   position: fixed; top: 56px; left: 50%; z-index: 22;
   display: inline-flex; align-items: center; gap: 3px;
   padding: 4px 6px; border-radius: 12px;
@@ -226,20 +227,20 @@ body.shooting #board-hud { visibility: hidden !important; }
   transform: translateX(-50%) translateY(-4px) scale(.96);
   transition: opacity .13s ease, transform .15s cubic-bezier(.22,1,.36,1), visibility 0s linear .15s;
 }
-body.draw #shape-popover.open {
+body.draw .tool-popover.open {
   opacity: 1; visibility: visible; pointer-events: auto;
   transform: translateX(-50%) translateY(0) scale(1);
   transition-delay: 0s;
 }
-#shape-popover .shape-opt {
+.tool-popover .pop-opt {
   border: none; background: transparent; color: rgba(255,255,255,.86);
   height: 26px; padding: 0 8px; border-radius: 8px; cursor: pointer;
   display: inline-flex; align-items: center; gap: 5px;
   font-size: 12px; line-height: 1; white-space: nowrap;
 }
-#shape-popover .shape-opt:hover { background: rgba(255,255,255,.14); color: #fff; }
-#shape-popover .shape-opt.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
-#shape-popover .shape-opt svg.ic {
+.tool-popover .pop-opt:hover { background: rgba(255,255,255,.14); color: #fff; }
+.tool-popover .pop-opt.active { background: rgba(255,255,255,.22); color: #fff; font-weight: 600; }
+.tool-popover .pop-opt svg.ic {
   width: 15px; height: 15px; display: block; pointer-events: none;
   fill: none; stroke: currentColor; stroke-width: 1.9; stroke-linecap: round; stroke-linejoin: round;
 }
