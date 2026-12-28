@@ -22,14 +22,14 @@
 2. **双模式橡皮擦（对象擦除 ↔ 精确局部擦除）**
    - 橡皮擦支持可选切换 **对象擦除（`object`，默认）** 与 **精确擦除（`precision`）** 并持久化记住偏好（选中橡皮时在二级属性条一键切换，或右键橡皮按钮快切，滚轮仍调橡皮半径）。
    - **对象擦除**：橡皮圆碰中线条或图形轮廓时整对象删除（空心框仅碰边框删，默认保护底层 `stamp` 贴片不误删）。
-   - **精确擦除**：对自由画笔（`pen`）和直线（`line`）按橡皮圆精准截断擦除经过的局部片段，保留剩余纯矢量分段（仍支持透明窗口、缩放、二次选中编辑与高清导出）；其他完整图元碰中轮廓/主体删除，同样保护 `stamp` 贴片；整次按住拖擦手势打包为单条原子 Undo/Redo 事务。
+   - **精确擦除**：对自由画笔（`pen`）、直线（`line`）、直带荧光笔（`hl`）、矩形（`rect`）、椭圆（`ellipse`）与箭头（`arrow`）均按橡皮圆精准截断擦除经过的局部片段，保留剩余纯矢量分段（矩形保留直角折线 `sharp: true` 且闭合回路无缝合并首尾接缝；椭圆保留高密度光滑圆弧；箭头擦尾缩杆、擦中分杆+箭、擦尖剩杆；所有保留段均支持透明窗口、缩放、二次选中编辑与高清导出）；非线框图元（`note`/`step`/`ruler`/`loupe`）碰中主体删除，底层 `stamp` 贴片受保护；整次按住拖擦手势打包为单条原子 Undo/Redo 事务。
 3. **双风格与新图形、线条粗细及按需副栏布局**
    - 新增「规整标准几何风（`clean`）↔ 手绘风（`sketch`）」全局风格切换并持久化记忆（新装默认 `'clean'`；旧存档未带 `style` 字段的对象一律按 `'sketch'` 回退以保持原貌）；**便签字体与倾斜角度跟随风格联动**，单个已绘制对象支持独立互转风格。
    - 新增 3 种标注图形：**直线（`line`，`L`）**、**椭圆/正圆（`ellipse`，`O`）**、**序号气泡（`step`，`N`，①②③ 自动递增）**。
    - 新增 **4 档粗细预设**（`S / M / L / XL`），分别映射至画笔/几何线宽、荧光笔带宽、便签字号、序号气泡半径。
    - 工具栏采用 **「紧凑主胶囊 `#toolbar` + 按需上下文副栏 `#sub-toolbar`」** 双条架构：
-     - **全部工具收归主栏**：主栏容纳 `select`、`pen`、`arrow`、**形状合并按钮**（默认矩形 `rect`，鼠标悬停展开 `#shape-popover` 快捷切换矩形 `3` / 椭圆 `O` / 直线 `L`，主按钮同步展示当前形状图标）、`hl`、`note`、`step`（序号气泡）、`eraser`、`ruler`、`loupe` 以及动作组（`shot`/`undo`/`redo`/`clear`/`done`）；主栏四档响应式断点 `720/520/340` 极度宽裕零溢出；
-     - **色板/吸管迁入按需副栏**：`#colors` 与 `#eyedropper` 迁入 `#sub-toolbar`；副栏**按需显隐**——仅当当前工具或选中对象需要调整粗细/字号/颜色/风格/橡皮模式/序号数值时显现，切至 `loupe`、未选中的 `select` 或选中 `stamp`/`loupe` 时自动收起；
+     - **全部工具收归主栏**：主栏容纳 `select`、`pen`、**线条合并按钮**（默认箭头 `arrow`，鼠标悬停展开 `#arrow-popover` 快捷切换箭头 `2` / 直线 `L`）、**形状合并按钮**（默认方框 `rect`，鼠标悬停展开 `#shape-popover` 快捷切换方框 `3` / 椭圆 `O`）、`hl`、`note`、`step`（序号气泡）、`eraser`、`ruler`、`loupe` 以及动作组（`shot`/`undo`/`redo`/`clear`/`done`）；主栏四档响应式断点 `720/520/340` 极度宽裕零溢出；
+     - **色板/吸管迁入按需副栏**：`#colors` 与 `#eyedropper` 迁入 `#sub-toolbar`；副栏**按需显隐**——仅当当前工具或选中对象需要调整粗细/字号/颜色/风格/橡皮模式/序号数值时显现，切至 `loupe`、未选中的 `select` 或选中 `stamp`/`loupe` 时自动收起；窄窗折行时自动剔除每一行行首的多余分隔竖线；
      - **选中删除内置右上角红叉**：选中元素后在其右上角外侧渲染「圆圈红叉」删除按钮，零占副栏空间；
      - **清空画布二次防误触确认**：点击主栏 `#clear` 弹出非阻塞确认气泡 `#clear-confirm`，确认后方执行清空（且仍保留 `Ctrl+Z` 一键救回）。
 4. **完整 Undo / Redo 与画布内 `Ctrl+V` 贴入图片**
@@ -276,9 +276,15 @@
 - **模式 2：`precision`（精确局部擦除 — `WADrawGeom.eraseItemWithCircle`）**：
   - **自由画笔 `pen` 与老版 `points` 型 `hl`**：先对 `scale !== 1` 的笔迹副本烘焙 `scale`（**同时将 `strokeWidth` 乘以 `scale` 烘焙并用于 `effR`**，防止已放大过的粗笔迹被擦断后剩余两段突然变细），随后以有效半径 `effR = lr + bakedStrokeWidth / 4` 进行裁剪：
     - 若 `points.length === 1`（单点笔迹）：点到圆心距离 `<= effR` 则删除，否则保持不变；
-    - 常规折线：对每段 $P_i \to P_{i+1}$ 与橡皮圆求解精确交点参数 $t \in [0, 1]$（标准二次方程），剔除落入圆内的子段、在交点处精确断开并保留圆外剩余子折线（丢弃总弧长 `< 2px` 的极短残渣点）；剩余的 $k \ge 1$ 段原位替换为独立纯矢量 `pen`（或老版 `hl`）对象，继承原 `color`、`bakedStrokeWidth`、`roff0` 并分配新唯一 `id`（依然支持透明窗口、滚动跟随、二次选择移动与高清导出）；若全段均被擦除则删除原对象。
-  - **直线 `line`**：同理先对 `scale !== 1` 副本烘焙坐标与线宽，再按精确直线-圆交点裁剪为剩余 0 / 1 / 2 段子 `line`（丢弃长度 `< 4px` 的残渣段，继承 `style`、`color`、`bakedStrokeWidth`、`seed`、`roff0`）。
-  - **其余完整语义图元（`arrow`、`rect`、`ellipse`、直带 `hl`、`step`、`note`、`ruler`、`loupe`）**：保持不可劈裂语义，按 `hitTestCircle` 精确几何轮廓/主体相交时整对象移除。
+    - 常规折线：对每段 $P_i \to P_{i+1}$ 与橡皮圆求解精确交点参数 $t \in [0, 1]$（标准二次方程），剔除落入圆内的子段、在交点处精确断开并保留圆外剩余子折线（丢弃总弧长 `< 2px` 的极短残渣点）；剩余的 $k \ge 1$ 段原位替换为独立纯矢量 `pen`（或老版 `hl`）对象，继承原 `color`、`bakedStrokeWidth`、`sharp`、`roff0` 并分配新唯一 `id`；若全段均被擦除则删除原对象。
+  - **直线 `line` 与直带荧光笔 `hl`**：先对 `scale !== 1` 副本烘焙坐标与线宽，再按精确直线-圆交点裁剪为剩余 0 / 1 / 2 段子 `line` 或直带 `hl`（丢弃长度 `< 4px` 的残渣段，继承 `style`、`color`、`bakedStrokeWidth`、`seed`、`roff0`）。
+  - **矩形 `rect`**：先烘焙 `scale` 与线宽，将四条边框展开为闭合折线 `[tl, tr, br, bl, tl]` 并执行精确圆裁剪；若闭合回路接缝（`tl`）未落入圆内且首尾两段端点重合，则无缝拼接为连续单段（擦开一条边仅产出 1 个完整 C 形而非裂成两段）；切出的剩余轮廓作为 `pen` 对象并标记 `sharp: true`（渲染时走尖锐折线 `M..L..` 配合 `.rect-clean` 保持 90° 直角不圆化）。
+  - **椭圆 `ellipse`**：先烘焙 `scale` 与线宽，按椭圆周长每 `~3px` 高密度采样（`64 ~ 180` 段）展开为闭合折线并执行精确圆裁剪与首尾接缝无缝拼接，保留下来的光滑矢量弧段作为 `pen`（`sharp: true`）对象，依然支持后续任意次再擦除、选择平移缩放与无损导出。
+  - **箭头 `arrow`**：先烘焙 `scale` 与线宽，拆分处理箭尖与箭杆：
+    - 判定箭尖（实心三角或手绘两翼尖端）是否与橡皮圆相交：
+      - 若**未碰到箭尖**而仅截断箭杆：若靠近箭尖一侧仍留有箭杆残段，则该残段继续作为完整 `arrow`（仅起点 `from` 缩短至断点），远离箭尖的尾段则转为 `line`；若箭杆全被擦光但箭尖未碰，按有效残长保留或移除；
+      - 若**擦到了箭尖**：箭尖消失，箭杆经圆裁剪后保留下来的有效残段转为 `line`（擦掉箭头尖端只剩箭杆直线）。
+  - **其余非线框整体语义图元（`step`、`note`、`ruler`、`loupe`）**：按 `hitTestCircle` 精确碰撞移除。
 - **单手势原子撤销事务（`replace`）**：
   - 从橡皮擦 `mousedown` 开始至 `mouseup` 结束记为一次擦除手势（记录手势开始前画布初始对象快照表 `origById`）；
   - **全路径前置幂等结算**：除正常 `mouseup` 外，凡在手势进行中触发 `window.blur`、切回 `view` 模式、`undo()`、`redo()`、`clear` 或 `selectTool()`，均须先幂等调用 `finishEraserGesture()` 结算提交当前手势，杜绝 `origById` 快照与变更后的 `items` 错位破坏历史栈；
@@ -331,7 +337,7 @@
 将全部绘图工具整合至主条并将 `#colors`/`#eyedropper` 迁入按需副栏后，主条大幅瘦身且四档响应式余量充裕：
 
 1. **主胶囊条 `#toolbar`（顶部 `top: 10px` 居中）**：
-   - 工具区容纳完整工具：`select`（`V`）、`pen`（`1`）、`arrow`（`2`）、**形状合并槽位**（保留 `data-tool="rect"` 兼容旧测试与点击切回当前形状，鼠标悬停展开 `#shape-popover` 浮层快速切换 `矩形 (3)` / `椭圆 (O)` / `直线 (L)`，切换后主槽位图标同步显示当前形状并亮起 `.active` 承接 `#tool-ink` 滑动胶囊）、`hl`（`4`）、`note`（`5`）、`step`（序号气泡 `N`）、`eraser`（`6`）、`ruler`（`7`）、`loupe`（`8`）。
+   - 工具区容纳完整工具：`select`（`V`）、`pen`（`1`）、**线条合并槽位**（保留 `data-tool="arrow"` 兼容旧测试与点击切回当前线条工具，鼠标悬停展开 `#arrow-popover` 浮层快速切换 `箭头 (2)` / `直线 (L)`，切换后主槽位图标同步显示当前工具并承接 `#tool-ink`）、**形状合并槽位**（保留 `data-tool="rect"` 兼容旧测试与点击切回当前形状，鼠标悬停展开 `#shape-popover` 浮层快速切换 `方框 (3)` / `椭圆 (O)`，切换后主槽位图标同步显示当前形状并承接 `#tool-ink`）、`hl`（`4`）、`note`（`5`）、`step`（序号气泡 `N`）、`eraser`（`6`）、`ruler`（`7`）、`loupe`（`8`）。
    - 动作区容纳：`shot`、`undo`、`redo`、`clear`（点击非空画布在按钮正下方弹出非阻塞二次确认气泡 `#clear-confirm`，含「取消」与红色「确认清空」）、`more-toggle`、`done`、`board-close`。
    - **禁用态样式红线（兼容 `test/e2e-toolbaranim.js`）**：`#undo`、`#redo` 等按钮在禁用态（`:disabled`）仅设置 `opacity: .36; cursor: default;` 并将悬浮/按压动效限定在 `:not(:disabled):hover` / `:not(:disabled):active`，**严禁对 `:disabled` 按钮设置 `pointer-events: none`**。
    - **分档阈值与像素核算**：`applyToolbarTier()` 使用 **`720 / 520 / 340`** 断点（`width >= 720 ? 'wide' : width >= 520 ? 'medium' : width >= 340 ? 'narrow' : 'tiny'`），并在 `init` 更新完 `surfaceKind` 后主动补调一次 `applyToolbarTier()`：
@@ -352,9 +358,9 @@
      - `loupe`：**隐藏副栏**；
      - `select`：**未选中对象时隐藏副栏**；选中对象后仅显示该对象支持的属性分区（选中 `stamp`/`loupe` 隐藏副栏；选中 `step` 额外显示序号微调 `−` / `#step-num-input` / `+`）。
    - **重要显示与穿透边界**：`#sub-toolbar`、`#shape-popover`、`#clear-confirm` 均**不加 `.hoverable` 类**；`body.view` 强制隐藏且 `pointer-events: none`；`body.shooting` 截图时全部强制 `visibility: hidden !important`。
-   - **宿主事件排除清单同步**：`overlay/board-shell.js` 的 `surfaceEl` `mousedown`/`dblclick` 排除列表以及 `overlay/overlay.js` 的 `wheelMode === 'zoom'` 排除列表**必须**包含 `#sub-toolbar`、`#shape-popover`、`#clear-confirm`。
-   - **窄窗适应**：`max-width: calc(100vw - 12px); flex-wrap: wrap;` —— 在 `320px` 极窄贴图上自然折行居中不溢出。
-   - **形状悬停菜单 `#shape-popover`**：鼠标悬停主栏形状按钮（`[data-tool="rect"]`）时在按钮正下方展开（含 150ms 移出宽限防鼠标跨缝隙闪烁关闭），提供 `矩形 (3)`、`椭圆 (O)`、`直线 (L)` 三枚选项；点击选项立即切换工具、更新主槽位图标与提示并关闭浮层。
+   - **宿主事件排除清单同步**：`overlay/board-shell.js` 的 `surfaceEl` `mousedown`/`dblclick` 排除列表以及 `overlay/overlay.js` 的 `wheelMode === 'zoom'` 排除列表**必须**包含 `#sub-toolbar`、`#arrow-popover`、`#shape-popover`、`#clear-confirm`。
+   - **窄窗折行自动去行首竖线**：`max-width: calc(100vw - 12px); flex-wrap: wrap;` —— 在 `320px` 等窄窗自然折行居中不溢出，并由 `syncSubToolbarSeps()`（联动 `ResizeObserver` 与 `window.resize`）检测折行后每行可见分区的 `offsetTop`，自动移除每行首个可见分区的 `.has-sep` 左侧分隔竖线，彻底杜绝换行开头多出孤立竖线。
+   - **线条/形状悬停菜单 `#arrow-popover` & `#shape-popover`**：鼠标分别悬停主栏箭头按钮（`[data-tool="arrow"]`）与形状按钮（`[data-tool="rect"]`）时在按钮正下方展开（含 160ms 移出宽限防闪烁、两浮层互斥展开），分别提供 `箭头 (2)`/`直线 (L)` 与 `方框 (3)`/`椭圆 (O)` 快切；点击选项立即切换工具、更新对应主槽位图标与提示并关闭浮层。
    - **清空画布二次确认气泡 `#clear-confirm`**：点击非空画布的 `#clear` 按钮（无论在主条还是 `#more-panel` 中）时在按钮正下方（或视口顶部安全位置）浮出，含「取消」与红色「确认清空」两按钮；点击空白、按 `Esc`、切工具或退回 `view` 自动关闭。
 
 ### 6.2 快捷键映射与统一文本输入态防误触规则
