@@ -93,6 +93,8 @@ function createWarmMenuSurface({ win } = {}) {
     },
     open(nextBounds) {
       if (!sameBounds(bounds, nextBounds)) {
+        // resizable:false 窗口在 Windows Electron 下变更尺寸前重置 minSize(1,1)，防止动态行收起后锁死旧高度。
+        if (typeof win.setMinimumSize === 'function') win.setMinimumSize(1, 1);
         win.setBounds(nextBounds);
         bounds = { ...nextBounds };
       }

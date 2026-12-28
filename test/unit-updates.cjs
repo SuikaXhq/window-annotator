@@ -4,7 +4,7 @@ const { test } = require('node:test');
 const http = require('node:http');
 const updates = require('../src/updates');
 const release = (tag = 'v0.3.0') => ({ tag_name: tag, draft: false, prerelease: false,
-  html_url: `https://github.com/yunmin311/window-annotator/releases/tag/${tag}` });
+  html_url: `https://github.com/SuikaXhq/window-annotator/releases/tag/${tag}` });
 
 test('compares numeric versions, ignoring optional v prefix', () => {
   assert.equal(updates.compareVersions('v0.10.0', '0.2.1'), 1);
@@ -21,7 +21,7 @@ test('real HTTP responses cover available, current, error and timeout paths', as
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
   const local = `http://127.0.0.1:${server.address().port}`;
   const fetchImpl = (url, opts) => {
-    assert.equal(url, 'https://api.github.com/repos/yunmin311/window-annotator/releases/latest');
+    assert.equal(url, 'https://api.github.com/repos/SuikaXhq/window-annotator/releases/latest');
     assert.equal(opts.headers.Accept, 'application/vnd.github+json');
     return fetch(local, opts);
   };

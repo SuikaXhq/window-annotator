@@ -70,14 +70,16 @@ app.whenReady().then(async () => {
   await mdEvt(1); await sleep(20);
   check('中键3次 -> 回到 opacity(三态循环)', (await js('wheelMode')) === 'opacity');
 
-  // —— 滚轮"切工具"模式:滚一格切下一个工具 ——
+  // —— 滚轮"切工具"模式:按扩充工具序 WHEEL_TOOLS 循环切换 ——
   await js('setWheelMode("tool"); true;');
   await js('selectTool("pen"); true;');
   const wheel = (dy) => js(`window.dispatchEvent(new WheelEvent('wheel',{deltaY:${dy},bubbles:true,cancelable:true})); true;`);
   await wheel(120); await sleep(30);
-  check('tool模式 下滚 -> pen 的下一个 arrow', (await js('tool')) === 'arrow');
+  check('tool模式 下滚 -> pen 的下一个 line', (await js('tool')) === 'line');
   await wheel(-120); await sleep(30);
   check('tool模式 上滚 -> 回到 pen', (await js('tool')) === 'pen');
+  await wheel(-120); await sleep(30);
+  check('tool模式 上滚 -> select(首位)', (await js('tool')) === 'select');
   await wheel(-120); await sleep(30);
   check('tool模式 上滚在头部循环 -> loupe(最后一个)', (await js('tool')) === 'loupe');
 

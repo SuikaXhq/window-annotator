@@ -4,6 +4,7 @@
 'use strict';
 const { spawn } = require('child_process');
 const path = require('path');
+const { resolveUnpackedPath } = require('./app-paths');
 
 let proc = null;
 const latest = new Map(); // hwnd 字符串 -> { regions:[{x,y,w,h,percent,viewsize}], t }
@@ -28,8 +29,9 @@ function parseLine(line) {
 function start() {
   if (proc) return;
   try {
+    const scriptPath = resolveUnpackedPath(path.join(__dirname, 'scroll-reader.ps1'));
     proc = spawn('powershell.exe',
-      ['-ExecutionPolicy', 'Bypass', '-NoProfile', '-File', path.join(__dirname, 'scroll-reader.ps1')],
+      ['-ExecutionPolicy', 'Bypass', '-NoProfile', '-File', scriptPath],
       { windowsHide: true, stdio: ['ignore', 'pipe', 'ignore'] });
   } catch { proc = null; return; }
 

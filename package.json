@@ -1,12 +1,18 @@
 {
   "name": "window-annotator",
-  "version": "1.2.2",
-  "description": "给任意 Windows 窗口贴手绘标注,标注跟着窗口走",
+  "productName": "Window Annotator",
+  "version": "2.0.0",
+  "description": "统一桌面窗口标注、Snipaste 风格截图贴图、悬浮白板与历史画布库",
   "main": "main.js",
   "scripts": {
-    "start": "electron ."
+    "start": "electron .",
+    "build:icon": "node scripts/build-icon.js",
+    "dist:dir": "electron-builder --win dir --config.electronDist=node_modules/electron/dist",
+    "dist:nsis": "electron-builder --win nsis --config.electronDist=node_modules/electron/dist",
+    "dist:portable": "electron-builder --win portable --config.electronDist=node_modules/electron/dist",
+    "dist:win": "electron-builder --win nsis portable --config.electronDist=node_modules/electron/dist"
   },
-  "author": "",
+  "author": "SuikaXhq",
   "license": "MIT",
   "type": "commonjs",
   "dependencies": {
@@ -14,6 +20,71 @@
   },
   "devDependencies": {
     "electron": "^43.2.0",
+    "electron-builder": "^26.18.0",
     "gifenc": "^1.0.3"
+  },
+  "build": {
+    "appId": "com.suikaxhq.window-annotator",
+    "productName": "Window Annotator",
+    "npmRebuild": false,
+    "asar": true,
+    "asarUnpack": [
+      "src/scroll-reader.ps1",
+      "node_modules/koffi/**/*",
+      "node_modules/@koromix/**/*"
+    ],
+    "directories": {
+      "output": "dist"
+    },
+    "files": [
+      "main.js",
+      "package.json",
+      "src/**/*",
+      "overlay/**/*",
+      "snip/**/*",
+      "history/**/*",
+      "settings/**/*",
+      "tray-menu/**/*",
+      "assets/icon.png",
+      "assets/icon.ico",
+      "node_modules/**/*",
+      "!node_modules/koffi/doc/**",
+      "!**/*.map"
+    ],
+    "win": {
+      "icon": "assets/icon.ico",
+      "target": [
+        {
+          "target": "nsis",
+          "arch": [
+            "x64"
+          ]
+        },
+        {
+          "target": "portable",
+          "arch": [
+            "x64"
+          ]
+        }
+      ]
+    },
+    "nsis": {
+      "oneClick": false,
+      "perMachine": false,
+      "allowToChangeInstallationDirectory": true,
+      "createDesktopShortcut": true,
+      "createStartMenuShortcut": true,
+      "shortcutName": "Window Annotator",
+      "artifactName": "Window-Annotator-Setup-${version}.exe",
+      "uninstallDisplayName": "Window Annotator ${version}",
+      "installerLanguages": [
+        "zh_CN",
+        "en_US"
+      ],
+      "language": "2052"
+    },
+    "portable": {
+      "artifactName": "Window-Annotator-${version}-portable.exe"
+    }
   }
 }
