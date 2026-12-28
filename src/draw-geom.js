@@ -181,6 +181,20 @@
     return d;
   }
 
+  // 尖角直连折线路径（精确橡皮擦截断矩形/椭圆后保留精确直角与弧度，不产生圆角失真）。
+  function sharpPath(pts) {
+    if (!pts || !pts.length) return '';
+    if (pts.length < 2) {
+      const [x, y] = pts[0];
+      return `M${x} ${y} l0.01 0`;
+    }
+    let d = `M${pts[0][0]} ${pts[0][1]}`;
+    for (let i = 1; i < pts.length; i++) {
+      d += ` L${pts[i][0]} ${pts[i][1]}`;
+    }
+    return d;
+  }
+
   function hlBandPath(item) {
     const [x1, y1] = item.from, [x2, y2] = item.to;
     return `M${x1} ${y1} L${x2} ${y2}`;
@@ -632,6 +646,30 @@
     return { changed: true, pieces: cleaned };
   }
 
+  // 闭合回路（矩形/椭圆）圆裁剪后若接缝处未断开，将末段与首段无缝拼回一整条连续折线。
+  function mergeClosedPieces(pieces) {
+    if (!Array.isArray(pieces) || pieces.length < 2) return pieces || [];
+    const first = pieces[0];
+    const last = pieces[pieces.length - 1];
+    if (!first.length || !last.length) return pieces;
+    const f0 = first[0];
+    const ln = last[last.length - 1];
+    if (Math.hypot(f0[0] - ln[0], f0[1] - ln[1]) <= 1e-2) {
+      const merged = last.concat(first.slice(1));
+      return [merged, ...pieces.slice(1, -1)];
+    }
+    return pieces;
+  }
+
+  function circleHitsTriangle(cx, cy, r, a, b, c) {
+    if (pointInTriangle(cx, cy, a, b, c)) return true;
+    return Math.min(
+      distPointToSegment(cx, cy, a[0], a[1], b[0], b[1]),
+      distPointToSegment(cx, cy, b[0], b[1], c[0], c[1]),
+      distPointToSegment(cx, cy, c[0], c[1], a[0], a[1])
+    ) <= r;
+  }
+
   function eraseItemWithCircle(item, center, radius, opts = {}) {
     if (!item || item.type === 'stamp') return { action: 'unchanged' };
     if (opts.isVisible && !opts.isVisible(item)) return { action: 'unchanged' };
@@ -641,18 +679,22 @@
       return hitTestCircle(item, center, radius, opts) ? { action: 'delete' } : { action: 'unchanged' };
     }
 
-    // 精确局部擦除模式：对 pen / 老版 points 型 hl / line 实施几何截断
+    // 精确局部擦除模式：对 pen / hl / line / rect / ellipse / arrow 全线框几何实施精确圆裁剪
     const dy = opts.getItemOffsetY ? (opts.getItemOffsetY(item) || 0) : 0;
     const cx = center[0];
     const cy = center[1] - dy;
     const allocId = typeof opts.allocId === 'function' ? opts.allocId : (() => Math.floor(Math.random() * 1e9));
 
-    if (item.type === 'pen' || (item.type === 'hl' && !item.from && Array.isArray(item.points))) {
+    const prepareWork = () => {
       const work = clone(item);
-      const origScale = itemScaleOf(work);
-      if (Math.abs(origScale - 1) > 1e-4) {
+      if (Math.abs(itemScaleOf(work) - 1) > 1e-4) {
         bakeItemScale(work, null, { bakeStrokeWidth: true });
       }
+      return work;
+    };
+
+    if (item.type === 'pen' || (item.type === 'hl' && !item.from && Array.isArray(item.points))) {
+      const work = prepareWork();
       const sw = strokeWidthOf(work);
       const effR = radius + sw * 0.25;
       const res = clipPolylineOutsideCircle(work.points, cx, cy, effR);
@@ -668,12 +710,8 @@
       return { action: 'split', items: nextItems };
     }
 
-    if (item.type === 'line') {
-      const work = clone(item);
-      const origScale = itemScaleOf(work);
-      if (Math.abs(origScale - 1) > 1e-4) {
-        bakeItemScale(work, null, { bakeStrokeWidth: true });
-      }
+    if (item.type === 'line' || (item.type === 'hl' && item.from && item.to)) {
+      const work = prepareWork();
       const sw = strokeWidthOf(work);
       const effR = radius + sw * 0.25;
       const kept = clipSegmentOutsideCircle(work.from, work.to, cx, cy, effR);
@@ -694,7 +732,124 @@
       return { action: 'split', items: nextItems };
     }
 
-    // 其余不可劈裂语义图元按精确几何轮廓/主体移除
+    if (item.type === 'rect') {
+      const work = prepareWork();
+      const sw = strokeWidthOf(work);
+      const effR = radius + sw * 0.25;
+      const ax = Math.min(work.from[0], work.to[0]);
+      const ay = Math.min(work.from[1], work.to[1]);
+      const bx = Math.max(work.from[0], work.to[0]);
+      const by = Math.max(work.from[1], work.to[1]);
+      const loop = [[ax, ay], [bx, ay], [bx, by], [ax, by], [ax, ay]];
+      const res = clipPolylineOutsideCircle(loop, cx, cy, effR);
+      if (!res.changed) return { action: 'unchanged' };
+      const pieces = mergeClosedPieces(res.pieces).filter((pts) => pts.length >= 2 && polylineLength(pts) >= 2);
+      if (!pieces.length) return { action: 'delete' };
+      const isClean = effectiveStyle(work) === 'clean';
+      const nextItems = pieces.map((pts) => {
+        const seg = {
+          id: allocId(),
+          type: 'pen',
+          color: work.color,
+          strokeWidth: sw,
+          sharp: true,
+          sharpMiter: isClean,
+          points: pts,
+          scale: 1,
+        };
+        if (typeof work.roff0 === 'number') seg.roff0 = work.roff0;
+        return seg;
+      });
+      return { action: 'split', items: nextItems };
+    }
+
+    if (item.type === 'ellipse') {
+      const work = prepareWork();
+      const sw = strokeWidthOf(work);
+      const effR = radius + sw * 0.25;
+      const ax = Math.min(work.from[0], work.to[0]);
+      const ay = Math.min(work.from[1], work.to[1]);
+      const bx = Math.max(work.from[0], work.to[0]);
+      const by = Math.max(work.from[1], work.to[1]);
+      const ecx = (ax + bx) / 2;
+      const ecy = (ay + by) / 2;
+      const rx = Math.max(0.5, (bx - ax) / 2);
+      const ry = Math.max(0.5, (by - ay) / 2);
+      // Ramanujan 近似周长按 ~3px 步长高密采样，保证任意位置截断均呈光滑矢量圆弧
+      const perim = Math.PI * (3 * (rx + ry) - Math.sqrt(Math.max(1, (3 * rx + ry) * (rx + 3 * ry))));
+      const steps = clamp(Math.ceil(perim / 3), 64, 180);
+      const loop = [];
+      for (let i = 0; i <= steps; i++) {
+        const ang = (i / steps) * Math.PI * 2;
+        loop.push([ecx + Math.cos(ang) * rx, ecy + Math.sin(ang) * ry]);
+      }
+      const res = clipPolylineOutsideCircle(loop, cx, cy, effR);
+      if (!res.changed) return { action: 'unchanged' };
+      const pieces = mergeClosedPieces(res.pieces).filter((pts) => pts.length >= 2 && polylineLength(pts) >= 2);
+      if (!pieces.length) return { action: 'delete' };
+      const nextItems = pieces.map((pts) => {
+        const seg = {
+          id: allocId(),
+          type: 'pen',
+          color: work.color,
+          strokeWidth: sw,
+          sharp: true,
+          points: pts,
+          scale: 1,
+        };
+        if (typeof work.roff0 === 'number') seg.roff0 = work.roff0;
+        return seg;
+      });
+      return { action: 'split', items: nextItems };
+    }
+
+    if (item.type === 'arrow') {
+      const work = prepareWork();
+      const sw = strokeWidthOf(work);
+      const effR = radius + sw * 0.25;
+      const style = effectiveStyle(work);
+      const g = cleanArrowGeometry(work);
+      const hitHead = circleHitsTriangle(cx, cy, radius, g.headPoints[0], g.headPoints[1], g.headPoints[2]);
+      const kept = clipSegmentOutsideCircle(work.from, work.to, cx, cy, effR);
+      const shaftUntouched = kept.length === 1
+        && Math.hypot(kept[0][0][0] - work.from[0], kept[0][0][1] - work.from[1]) <= 1e-4
+        && Math.hypot(kept[0][1][0] - work.to[0], kept[0][1][1] - work.to[1]) <= 1e-4;
+      if (!hitHead && shaftUntouched) return { action: 'unchanged' };
+
+      const nextItems = [];
+      for (const [a, b] of kept) {
+        const segLen = Math.hypot(b[0] - a[0], b[1] - a[1]);
+        const touchesTip = Math.hypot(b[0] - work.to[0], b[1] - work.to[1]) <= 1e-2;
+        if (!hitHead && touchesTip) {
+          if (segLen >= 6) {
+            const subArrow = clone(work);
+            subArrow.id = allocId();
+            subArrow.from = a;
+            subArrow.to = b;
+            subArrow.scale = 1;
+            nextItems.push(subArrow);
+          }
+        } else if (segLen >= 4) {
+          const subLine = {
+            id: allocId(),
+            type: 'line',
+            style,
+            color: work.color,
+            strokeWidth: sw,
+            from: a,
+            to: b,
+            seed: work.seed || 1,
+            scale: 1,
+          };
+          if (typeof work.roff0 === 'number') subLine.roff0 = work.roff0;
+          nextItems.push(subLine);
+        }
+      }
+      if (!nextItems.length) return { action: 'delete' };
+      return { action: 'split', items: nextItems };
+    }
+
+    // 其余非线框整体语义图元（step/note/ruler/loupe）按精确几何碰撞移除
     return hitTestCircle(item, center, radius, opts) ? { action: 'delete' } : { action: 'unchanged' };
   }
 
@@ -757,7 +912,7 @@
       if (Array.isArray(item.from)) item.from = scalePt(item.from);
       if (Array.isArray(item.to)) item.to = scalePt(item.to);
       if (Array.isArray(item.points)) item.points = item.points.map(scalePt);
-      if (opts.bakeStrokeWidth && (item.type === 'pen' || item.type === 'line' || item.type === 'hl')) {
+      if (opts.bakeStrokeWidth && (item.type === 'pen' || item.type === 'line' || item.type === 'hl' || item.type === 'rect' || item.type === 'ellipse' || item.type === 'arrow')) {
         item.strokeWidth = +(strokeWidthOf(item) * scale).toFixed(2);
       }
     }
@@ -1046,6 +1201,7 @@
     mulberry32,
     sketchSegment,
     smoothPath,
+    sharpPath,
     hlBandPath,
     linePath,
     cleanArrowGeometry,
