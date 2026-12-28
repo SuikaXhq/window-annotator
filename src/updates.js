@@ -1,7 +1,7 @@
-// Source releases currently have no installer: check GitHub, then offer the official release page.
+// Check GitHub releases for SuikaXhq/window-annotator and link to the official release page.
 'use strict';
-const RELEASES = 'https://github.com/yunmin311/window-annotator/releases';
-const API = 'https://api.github.com/repos/yunmin311/window-annotator/releases/latest';
+const RELEASES = 'https://github.com/SuikaXhq/window-annotator/releases';
+const API = 'https://api.github.com/repos/SuikaXhq/window-annotator/releases/latest';
 function versionParts(value) {
   const match = /^v?(\d+)\.(\d+)\.(\d+)$/.exec(value);
   if (!match) throw new Error('版本号格式无效');
@@ -76,7 +76,7 @@ async function checkForUpdate(options) {
         headers: { Accept: 'text/html', 'User-Agent': 'Window-Annotator' },
       });
       if (!response.ok) throw new Error(`官方发布页返回 ${response.status}`);
-      const match = /^https:\/\/github\.com\/yunmin311\/window-annotator\/releases\/tag\/(v?\d+\.\d+\.\d+)$/.exec(response.url);
+      const match = /^https:\/\/github\.com\/SuikaXhq\/window-annotator\/releases\/tag\/(v?\d+\.\d+\.\d+)$/.exec(response.url);
       if (!match) throw new Error('无法从官方发布页确认版本号');
       if (compareVersions(match[1], options.currentVersion) <= 0) return { status: 'current' };
       return { status: 'available', version: match[1].replace(/^v/, ''), url: response.url };

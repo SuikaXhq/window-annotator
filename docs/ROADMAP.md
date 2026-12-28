@@ -69,6 +69,17 @@
 
 ---
 
+### 发布工程：Windows `.exe` 打包与自动发布（v2.0.0，已完成）
+
+- **目标**：提供开箱即用的 Windows 安装包与免安装绿色便携版 `.exe`，支持本地一键打包与 GitHub Tag 自动 Release。
+- **核心交付**：
+  1. **打包态运行时适配**（`src/app-paths.js`、`src/store.js`、`src/settings.js`、`src/scroll-uia.js`、`main.js`）：开发态保持仓库 `data/` 零变动；安装版写入 `%APPDATA%\window-annotator\data` 升级不丢历史；绿色便携版优先写入 `.exe` 同目录 `data/`（不可写自动回退 `%APPDATA%`）；`scroll-reader.ps1` 与 `koffi` 自动解包至 `app.asar.unpacked`；打包态开机自启正确识别安装版与 `PORTABLE_EXECUTABLE_FILE`。
+  2. **双形态构建与多尺寸图标**（`scripts/build-icon.js`、`assets/icon.ico`、`package.json`）：合成 `16~256px` 标准七帧 `.ico`，配置 `electron-builder` 输出 `Window-Annotator-Setup-2.0.0.exe`（NSIS 中文安装向导）与 `Window-Annotator-2.0.0-portable.exe`（免安装单文件），并切换检查更新源至 `SuikaXhq/window-annotator`。
+  3. **自动发布工作流**（`.github/workflows/release.yml`）：推送 `v*` 标签或手动触发即在 Windows Runner 执行全量单测、构建 `.exe` 并附带 `SHA256SUMS.txt` 发布至 GitHub Release。
+- **详细设计文档**：[2026-12-28-windows-exe-packaging-design.md](superpowers/specs/2026-12-28-windows-exe-packaging-design.md)
+
+---
+
 ### 子项目 D：绘图引擎增强（已完成，已合入 `dev`）
 
 - **目标**：升级共享矢量绘图内核，补齐对标 Snipaste 的精细对象编辑、双模式橡皮擦与多样化标注图形（窗口标注 / 悬浮白板 / 图片贴图全模式同步获得）。

@@ -6,6 +6,7 @@ const path = require('path');
 const fs = require('fs');
 const os = require('os');
 const win32 = require('./src/win32');
+const appPaths = require('./src/app-paths');
 const store = require('./src/store');
 const settings = require('./src/settings');
 const scrollUia = require('./src/scroll-uia');
@@ -30,11 +31,22 @@ let updateResult = null;
 let updatePromise = null;
 let hotkeysWin = null;
 
+// 解析可写数据目录：开发态保持仓库 data/，打包安装态落到 userData/data，便携版优先同目录 data/。
+const isPackaged = !!(app && app.isPackaged);
+const dataDir = appPaths.resolveDataDir({
+  isPackaged,
+  appRoot: __dirname,
+  userDataDir: isPackaged && typeof app.getPath === 'function' ? app.getPath('userData') : '',
+  portableDir: (process.env && process.env.PORTABLE_EXECUTABLE_DIR) || '',
+});
+if (typeof store.setDefaultDataDir === 'function') store.setDefaultDataDir(dataDir);
+if (typeof settings.setDefaultDataDir === 'function') settings.setDefaultDataDir(dataDir);
+
 // 测试模式下自动将分片存储隔离到临时目录，避免既有 E2E 污染仓库 data/canvases/。
 const canvasBaseDir = process.env.WA_CANVAS_DIR
   || (process.env.WA_TEST === '1'
     ? path.join(os.tmpdir(), `wa-test-canvases-${process.pid || 'vm'}`)
-    : path.join(__dirname, 'data', 'canvases'));
+    : path.join(dataDir, 'canvases'));
 const canvasStore = createCanvasStore({ baseDir: canvasBaseDir });
 
 // 跟随页面滚动:走系统无障碍(UIA)读目标窗口真实滚动位置,标注绝对跟踪、不漂移。
@@ -762,13 +774,21 @@ ipcMain.on('capture-loupe', async (e, region) => {
 });
 
 // 开机自启:交给系统的登录项(注册表 Run 键),自己不用记状态。
-// 读回时必须传和写入相同的 path/args(注册表按 名称+路径+参数 匹配),默认读会因参数对不上永远返回 false
-const AUTOSTART_ARGS = [path.resolve(__dirname)];
+// 开发态需传 [项目目录]；打包安装版传空参数 []；便携单文件版指向 PORTABLE_EXECUTABLE_FILE 防指向临时解压目录。
+function loginItemOptions() {
+  return appPaths.resolveLoginItemOptions({
+    isPackaged,
+    appRoot: __dirname,
+    execPath: process.execPath,
+    portableExecFile: (process.env && process.env.PORTABLE_EXECUTABLE_FILE) || '',
+  });
+}
 function isAutoStart() {
-  try { return app.getLoginItemSettings({ path: process.execPath, args: AUTOSTART_ARGS }).openAtLogin; } catch { return false; }
+  try { return app.getLoginItemSettings(loginItemOptions()).openAtLogin; } catch { return false; }
 }
 function setAutoStart(on) {
-  app.setLoginItemSettings({ openAtLogin: on, path: process.execPath, args: AUTOSTART_ARGS });
+  const opts = loginItemOptions();
+  app.setLoginItemSettings({ openAtLogin: on, path: opts.path, args: opts.args });
 }
 
 let tray = null;
@@ -1005,7 +1025,7 @@ function buildTrayMenu() {
     { type: 'separator' },
     { label: '设置截图保存位置…', click: () => pickShotsDir() },
     { label: '打开截图文件夹', click: () => openShotsFolder() },
-    { label: '打开标注存档文件夹', click: () => shell.openPath(path.join(__dirname, 'data')) },
+    { label: '打开标注存档文件夹', click: () => { fs.mkdirSync(dataDir, { recursive: true }); shell.openPath(dataDir); } },
     { type: 'separator' },
     { label: `当前版本 ${APP_VERSION}`, enabled: false },
     { label: updateLabel(), click: () => checkUpdates(true) },
@@ -1136,7 +1156,7 @@ ipcMain.on('tray-action', (e, action) => {
   else if (action === 'follow') { scrollFollow = !scrollFollow; settings.set('scrollFollow', scrollFollow); syncReader(); }
   else if (action === 'set-shots-dir') pickShotsDir();
   else if (action === 'open-shots') void openShotsFolder();
-  else if (action === 'open') shell.openPath(path.join(__dirname, 'data'));
+  else if (action === 'open') { fs.mkdirSync(dataDir, { recursive: true }); shell.openPath(dataDir); }
   else if (action === 'quit') app.quit();
   // 'close'(按 Esc):已经 hide,别的什么都不做
 });
@@ -1202,7 +1222,7 @@ if (!process.env.WA_TEST && !app.requestSingleInstanceLock()) {
 
   app.whenReady().then(() => {
     app.setAppUserModelId('Window Annotator');
-    fs.mkdirSync(path.join(__dirname, 'data'), { recursive: true });
+    fs.mkdirSync(dataDir, { recursive: true });
 
     hotkeys.registerAll();
     const annotateKey = hotkeys.getActiveKey('annotate');

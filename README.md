@@ -66,18 +66,37 @@
 
 ## 📦 下载安装
 
-> 目前是开发版，需要本地跑一下。之后会打包成免安装的 `.exe`。
+### 方式一：直接下载 `.exe`（推荐，v2.0.0）
+
+前往 [GitHub Releases](https://github.com/SuikaXhq/window-annotator/releases) 下载：
+- **`Window-Annotator-Setup-2.0.0.exe`（安装版，推荐）**：支持自定义安装目录、桌面/开始菜单快捷方式、开机自启最稳定，数据保存在 `%APPDATA%\window-annotator\data`，后续升级不丢历史画布与设置。
+- **`Window-Annotator-2.0.0-portable.exe`（绿色免安装便携版）**：单文件拷走即用，数据优先保存在 `.exe` 同目录 `data/` 下（无写权限时自动回退至 `%APPDATA%`）。
+
+### 方式二：源码运行 / 本地打包
 
 ```bash
-git clone https://github.com/yunmin311/window-annotator.git
+git clone https://github.com/SuikaXhq/window-annotator.git
 cd window-annotator
 npm install
-npm start
+npm start          # 开发态直接启动
+npm run dist:win   # 本地打包生成 dist/ 下的 NSIS 安装包与绿色便携版 .exe
 ```
 
 启动后**没有主窗口**，它安静地待在后台——看右下角托盘出现红色 ✎ 图标就是成功了，
-同时会弹一条通知告诉你当前用哪个快捷键。以后想开，双击项目里的
-`启动 Window Annotator.vbs` 即可（不弹黑框）。
+同时会弹一条通知告诉你当前生效的快捷键。开发态也可直接双击项目里的
+`启动 Window Annotator.vbs` 启动（不弹黑框）。
+
+### 默认快捷键（均可在托盘「快捷键设置…」自定义）
+
+| 功能 | 默认快捷键 | 说明 |
+| --- | --- | --- |
+| **区域截图** | `Ctrl+Alt+S` | 多屏即时定格框选、顶层窗口吸附、放大镜取色，一键贴图 / 复制 / 保存 |
+| **剪贴板贴图** | `Ctrl+Alt+V` | 图片直接生成悬浮贴图，纯文本自动生成纯白便签卡片 |
+| **新建悬浮白板** | `Ctrl+Alt+N` | 随时弹出独立纯白草稿板，支持涂鸦、拉边扩纸、缩放与高清导出 |
+| **窗口跟随标注** | `Ctrl+Alt+A` | 给当前前台窗口贴上透明活标注，随窗口移动与滚动跟随 |
+| **历史画布库** | `Ctrl+Alt+L` | 浏览、搜索、重命名、导出或重新钉回任意历史白板、贴图与窗口标注 |
+| **隐藏/恢复全部** | `Ctrl+Alt+H` | 一键隐藏/恢复全部窗口标注、悬浮白板与贴图 |
+| **退出程序** | `Ctrl+Alt+Q` | 静默保存所有未关闭画布状态后退出（下次启动自动恢复原位） |
 
 ## 🚀 三步上手
 
