@@ -67,6 +67,7 @@ Get-ChildItem test\unit-* | Sort-Object Name | ForEach-Object {
 
 # 2. 核心 Electron E2E 测试
 $env:E2E_OUT = $env:TEMP
+.\node_modules\.bin\electron.cmd test\e2e-history.js
 .\node_modules\.bin\electron.cmd test\e2e-drawing-engine.js
 .\node_modules\.bin\electron.cmd test\e2e-snip-pin.js
 .\node_modules\.bin\electron.cmd test\e2e-board.js

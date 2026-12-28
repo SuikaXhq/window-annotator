@@ -2,7 +2,7 @@
 
 **日期**：2026-12-28（R2 评审通过版）  
 **分支**：`feat/subproject-c-history`（基于 `dev`）  
-**状态**：已批准  
+**状态**：已完成  
 **关联路线图**：[docs/ROADMAP.md](../../ROADMAP.md)
 
 ---
