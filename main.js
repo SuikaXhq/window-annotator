@@ -15,10 +15,13 @@ const trayMenuWindow = require('./src/tray-menu-window');
 const shotGeom = require('./src/shot-geom');
 const snipGeom = require('./src/snip-geom');
 const boardGeom = require('./src/board-geom');
+const drawGeom = require('./src/draw-geom');
+const historyQuery = require('./src/history-query');
 const { createCanvasStore } = require('./src/canvas-store');
 const { createHotkeys, formatAccelerator } = require('./src/hotkeys');
 const { createPinManager } = require('./src/pin-manager');
 const { createSnipManager } = require('./src/snip-manager');
+const { createHistoryManager } = require('./src/history-manager');
 const updates = require('./src/updates');
 const updateFetch = require('./src/update-fetch')(net);
 const APP_VERSION = require('./package.json').version;
@@ -98,6 +101,7 @@ function checkTitle(o) {
     appName: info.exe.replace(/\.exe$/i, ''),
     annotateKey: fmtKey(trayKeys.annotateKey),
   });
+  if (historyManager) historyManager.notifyChanged('overlay-tab');
 }
 
 function createOverlay(targetHwnd, info) {
@@ -135,6 +139,7 @@ function createOverlay(targetHwnd, info) {
   };
   overlays.set(win32.hkey(targetHwnd), o);
   syncReader(); // 第一个浮层出现,按需拉起读取器
+  if (historyManager) historyManager.notifyChanged('overlay-open');
 
   win.webContents.on('did-finish-load', () => {
     const loaded = typeof store.load === 'function' ? store.load(o.storeKey) : [];
@@ -154,7 +159,11 @@ function createOverlay(targetHwnd, info) {
       setDrawMode(o, true);
     }
   });
-  win.on('closed', () => { overlays.delete(win32.hkey(targetHwnd)); syncReader(); });
+  win.on('closed', () => {
+    overlays.delete(win32.hkey(targetHwnd));
+    syncReader();
+    if (historyManager) historyManager.notifyChanged('overlay-closed');
+  });
   win.loadFile(path.join(__dirname, 'overlay', 'overlay.html'));
 }
 
@@ -201,9 +210,10 @@ function setDrawMode(o, on) {
   o.win.webContents.send('mode', on ? 'draw' : 'view');
 }
 
-// 判断指定系统窗口句柄是否属于本应用自建的辅助窗口（托盘菜单、快捷键设置窗、区域截图选区窗），避免误套窗口标注浮层。
+// 判断指定系统窗口句柄是否属于本应用自建的辅助窗口（托盘菜单、快捷键设置窗、历史画布库、区域截图选区窗），避免误套窗口标注浮层。
 function isOwnUtilityWindow(hwnd) {
   if (snipManager && snipManager.isOwnWindow(hwnd)) return true;
+  if (historyManager && historyManager.isOwnWindow(hwnd)) return true;
   const ownWins = [menuWin, hotkeysWin];
   for (const w of ownWins) {
     if (!w || w.isDestroyed()) continue;
@@ -347,10 +357,14 @@ ipcMain.on('annotations-changed', (e, items) => {
     const clean = canvasStore.filterPersistable(items);
     if (typeof store.save === 'function') store.save(o.storeKey, clean);
     canvasStore.syncWindowMeta(o.storeKey, clean);
+    historyManager.notifyChanged('window-annotations');
     return;
   }
   const b = pinManager.findBySender(e.sender);
-  if (b) pinManager.saveItems(b, items);
+  if (b) {
+    pinManager.saveItems(b, items);
+    historyManager.notifyChanged('board-annotations');
+  }
 });
 ipcMain.on('draw-style-changed', (_e, payload) => {
   const style = payload && payload.style === 'sketch' ? 'sketch' : 'clean';
@@ -465,11 +479,18 @@ ipcMain.on('board-export', (e, payload) => {
 });
 ipcMain.on('board-thumb', (e, payload) => {
   const b = pinManager.findBySender(e.sender);
-  if (b && payload && payload.dataURL) pinManager.saveThumb(b, payload.dataURL);
+  if (b && payload && payload.dataURL) {
+    pinManager.saveThumb(b, payload.dataURL);
+    historyManager.notifyChanged('board-thumb');
+  }
 });
 ipcMain.on('board-close-request', (e) => {
   const b = pinManager.findBySender(e.sender);
-  if (b) void pinManager.closeOrArchiveBoard(b.id);
+  if (b) {
+    void pinManager.closeOrArchiveBoard(b.id).then(() => {
+      historyManager.scheduleRetention(500);
+    });
+  }
 });
 ipcMain.on('board-flushed', (_e, payload) => {
   pinManager.resolveFlush(payload);
@@ -497,6 +518,78 @@ ipcMain.on('hotkeys:set', (e, payload) => {
 ipcMain.on('hotkeys:reset', (e) => {
   const res = hotkeys.resetAll();
   if (!e.sender.isDestroyed()) e.sender.send('hotkeys:set-result', res);
+});
+
+// 历史画布库专用 IPC 路由（全部使用 ipcMain.on，保证 vm 沙箱与规范一致）
+ipcMain.on('history:get-state', (e, payload) => {
+  if (!e.sender || e.sender.isDestroyed()) return;
+  const state = historyManager.getState();
+  e.sender.send('history:state', Object.assign({ requestId: payload && payload.requestId }, state));
+});
+ipcMain.on('history:open', async (e, payload) => {
+  const res = await historyManager.openCanvas(payload && payload.id);
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:window-to-board', (e, payload) => {
+  const res = historyManager.convertWindowToBoard(payload && payload.id);
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:rename', (e, payload) => {
+  const res = historyManager.renameCanvas(payload && payload.id, payload ? payload.title : '');
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:delete', (e, payload) => {
+  const res = historyManager.deleteCanvas(payload && payload.id);
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:clear-archived', (e, payload) => {
+  const res = historyManager.clearArchived();
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:archive-all-desktop', async (e, payload) => {
+  const res = await historyManager.archiveAllDesktop();
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:set-retention', (e, payload) => {
+  const res = historyManager.setRetention(payload && payload.retention, { applyNow: !!(payload && payload.applyNow) });
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:load-render-data', (e, payload) => {
+  const res = historyManager.loadRenderData(payload && payload.id);
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:render-data', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:save-thumb', (_e, payload) => {
+  if (payload && payload.id && payload.dataURL) {
+    historyManager.saveThumbFromRenderer(payload.id, payload.dataURL);
+  }
+});
+ipcMain.on('history:export-direct', (e, payload) => {
+  const res = historyManager.exportDirect(payload && payload.id, payload && payload.mode);
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
+});
+ipcMain.on('history:export-result', (e, payload) => {
+  const res = historyManager.exportDataUrl(payload || {});
+  if (e.sender && !e.sender.isDestroyed()) {
+    e.sender.send('history:action-result', Object.assign({ requestId: payload && payload.requestId }, res));
+  }
 });
 
 // 截图:把目标窗口那块屏幕整张抓下来。抓的是"屏幕合成后的像素",所以窗口内容 + 我们置顶的标注浮层
@@ -679,7 +772,7 @@ function setAutoStart(on) {
 }
 
 let tray = null;
-let trayKeys = { annotateKey: null, newBoardKey: null, regionShotKey: null, pastePinKey: null, quitKey: null, visibilityKey: null };
+let trayKeys = { annotateKey: null, newBoardKey: null, regionShotKey: null, pastePinKey: null, historyKey: null, quitKey: null, visibilityKey: null };
 let menuWin = null;        // 自绘的托盘右键菜单(透明置顶小窗,深色玻璃,自适应内容)
 let menuBlurGuard = null;  // 托盘点击会切系统焦点:保护刚打开的菜单,别被同一次点击触发的 blur 关掉
 let menuPresenter = null;  // 启动时缓存菜单尺寸;点击时直接显示,不再等 renderer IPC 往返
@@ -701,7 +794,10 @@ const pinManager = createPinManager({
   shotsDir,
   notify,
   openShotsFolder,
-  onStateChanged: () => refreshTrayState(),
+  onStateChanged: () => {
+    refreshTrayState();
+    if (historyManager) historyManager.notifyChanged('pin-state');
+  },
   onResumeVisibility: () => {
     if (!annotationsHidden) return;
     annotationsHidden = false;
@@ -747,17 +843,78 @@ const snipManager = createSnipManager({
   getWindowFilterHwnds,
 });
 
+// 收集枚举桌面顶层窗时需排除的本应用自建窗句柄（不按 pid 一刀切，确保同进程 E2E 测试窗可被探测）
+function getOwnExcludeHwnds() {
+  const out = [];
+  const pushWin = (w) => {
+    if (!w || w.isDestroyed()) return;
+    try { out.push(w.getNativeWindowHandle().readBigInt64LE(0)); } catch { /* 忽略 */ }
+  };
+  pushWin(menuWin);
+  pushWin(hotkeysWin);
+  for (const o of overlays.values()) {
+    if (o && o.overlayHwnd !== null && o.overlayHwnd !== undefined) out.push(o.overlayHwnd);
+  }
+  for (const b of pinManager.boards.values()) {
+    if (b && b.hwnd !== null && b.hwnd !== undefined) out.push(b.hwnd);
+  }
+  return out;
+}
+
+// 历史画布库主进程管理器（构造期零副作用，兼容 unit-shot-notifications vm 沙箱）
+const historyManager = createHistoryManager({
+  BrowserWindow,
+  screen,
+  clipboard,
+  nativeImage,
+  canvasStore,
+  store,
+  settings,
+  pinManager,
+  overlays,
+  win32,
+  historyQuery,
+  drawGeom,
+  boardGeom,
+  historyHtmlPath: path.join(__dirname, 'history', 'history.html'),
+  shotsDir,
+  showShotNotice,
+  onResumeVisibility: () => {
+    if (!annotationsHidden) return;
+    annotationsHidden = false;
+    pinManager.setGlobalHidden(false);
+    tick();
+    syncReader();
+    refreshTrayState();
+  },
+  isGlobalHidden: () => annotationsHidden,
+  createOverlay,
+  setDrawMode,
+  tick,
+  syncReader,
+  getOwnExcludeHwnds,
+  getHotkeyHints: () => ({
+    regionShot: fmtKey(trayKeys.regionShotKey),
+    pastePin: fmtKey(trayKeys.pastePinKey),
+    newBoard: fmtKey(trayKeys.newBoardKey),
+    annotate: fmtKey(trayKeys.annotateKey),
+    history: fmtKey(trayKeys.historyKey),
+  }),
+  onChangedExternal: () => refreshTrayState(),
+});
+
 function syncHotkeyBindings() {
   trayKeys = {
     annotateKey: hotkeys.getActiveKey('annotate'),
     newBoardKey: hotkeys.getActiveKey('newBoard'),
     regionShotKey: hotkeys.getActiveKey('regionShot'),
     pastePinKey: hotkeys.getActiveKey('pastePin'),
+    historyKey: hotkeys.getActiveKey('history'),
     quitKey: hotkeys.getActiveKey('quit'),
     visibilityKey: hotkeys.getActiveKey('visibility'),
   };
   if (tray) {
-    tray.setToolTip(`Window Annotator — 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 标注:${fmtKey(trayKeys.annotateKey)} · 白板:${fmtKey(trayKeys.newBoardKey)}`);
+    tray.setToolTip(`Window Annotator — 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 白板:${fmtKey(trayKeys.newBoardKey)} · 历史:${fmtKey(trayKeys.historyKey)}`);
   }
   const annotateDisplay = fmtKey(trayKeys.annotateKey);
   for (const o of overlays.values()) {
@@ -777,6 +934,7 @@ const hotkeys = createHotkeys({
     newBoard: () => { if (snipManager.isActive()) snipManager.cancel(); pinManager.createBoard(); },
     regionShot: () => { void snipManager.start(); },
     pastePin: () => { if (snipManager.isActive()) snipManager.cancel(); pinManager.pasteFromClipboard(); },
+    history: () => { if (snipManager.isActive()) snipManager.cancel(); historyManager.openWindow(); },
     visibility: toggleVisibility,
     quit: () => app.quit(),
   },
@@ -815,12 +973,14 @@ function openHotkeysWindow() {
 
 // 原生菜单只作兜底(自绘菜单没就绪时用);平时走 showTrayMenu 的自绘版
 function buildTrayMenu() {
-  const { annotateKey, newBoardKey, regionShotKey, pastePinKey, quitKey, visibilityKey } = trayKeys;
+  const { annotateKey, newBoardKey, regionShotKey, pastePinKey, historyKey, quitKey, visibilityKey } = trayKeys;
   const ctCount = pinManager.getClickThroughCount();
+  const activeBoardCount = pinManager.getActiveBoardCount();
   const tpl = [
     { label: '区域截图', accelerator: regionShotKey || undefined, click: () => { setTimeout(() => { void snipManager.start(); }, 100); } },
     { label: '剪贴板贴图', accelerator: pastePinKey || undefined, click: () => { if (snipManager.isActive()) snipManager.cancel(); pinManager.pasteFromClipboard(); } },
     { label: '新建悬浮白板', accelerator: newBoardKey || undefined, click: () => { if (snipManager.isActive()) snipManager.cancel(); pinManager.createBoard(); } },
+    { label: '历史画布库', accelerator: historyKey || undefined, click: () => { if (snipManager.isActive()) snipManager.cancel(); historyManager.openWindow(); } },
     { label: `标注当前窗口:${annotateKey ? fmtKey(annotateKey) : '全部组合被占用'}`, enabled: false },
     { label: `退出程序:${quitKey ? fmtKey(quitKey) : '—'}`, enabled: false },
     { type: 'separator' },
@@ -828,6 +988,9 @@ function buildTrayMenu() {
   ];
   if (ctCount > 0) {
     tpl.push({ label: `解除所有画布穿透 (${ctCount})`, click: () => pinManager.clearAllClickThrough() });
+  }
+  if (activeBoardCount > 0) {
+    tpl.push({ label: `收起全部桌面画布 (${activeBoardCount})`, click: () => { void historyManager.archiveAllDesktop(); } });
   }
   tpl.push(
     { label: '快捷键设置…', click: () => openHotkeysWindow() },
@@ -859,8 +1022,10 @@ function trayMenuState() {
     updateDetail: updateResult && updateResult.status === 'error' ? updateResult.error : '',
     annotateKey: fmtKey(trayKeys.annotateKey), newBoardKey: fmtKey(trayKeys.newBoardKey),
     regionShotKey: fmtKey(trayKeys.regionShotKey), pastePinKey: fmtKey(trayKeys.pastePinKey),
+    historyKey: fmtKey(trayKeys.historyKey),
     quitKey: fmtKey(trayKeys.quitKey),
     clickThroughCount: pinManager.getClickThroughCount(),
+    activeBoardCount: pinManager.getActiveBoardCount(),
     shotsName: path.basename(shotsDir()), shotsPath: shotsDir(),
   };
 }
@@ -951,6 +1116,17 @@ ipcMain.on('tray-action', (e, action) => {
     if (snipManager.isActive()) snipManager.cancel();
     pinManager.createBoard();
   }
+  else if (action === 'open-history') {
+    if (snipManager.isActive()) snipManager.cancel();
+    historyManager.openWindow();
+  }
+  else if (action === 'archive-all-boards') {
+    void historyManager.archiveAllDesktop().then((res) => {
+      if (res && res.ok && (res.archived > 0 || res.discarded > 0)) {
+        try { notify({ title: '已收起全部桌面画布', body: res.message }).show(); } catch { /* 忽略 */ }
+      }
+    });
+  }
   else if (action === 'clear-click-through') pinManager.clearAllClickThrough();
   else if (action === 'open-hotkeys') openHotkeysWindow();
   else if (action === 'visibility') toggleVisibility();
@@ -969,7 +1145,7 @@ function createTray(keys) {
   trayKeys = { ...trayKeys, ...keys };
   const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png'));
   tray = new Tray(icon);
-  tray.setToolTip(`Window Annotator — 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 标注:${fmtKey(trayKeys.annotateKey)} · 白板:${fmtKey(trayKeys.newBoardKey)}`);
+  tray.setToolTip(`Window Annotator — 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 白板:${fmtKey(trayKeys.newBoardKey)} · 历史:${fmtKey(trayKeys.historyKey)}`);
   menuWin = createTrayMenuWindow();
   tray.on('right-click', showTrayMenu);
   tray.on('click', showTrayMenu);   // 左键也弹,没有别的主动作,省得找
@@ -1033,35 +1209,30 @@ if (!process.env.WA_TEST && !app.requestSingleInstanceLock()) {
     const newBoardKey = hotkeys.getActiveKey('newBoard');
     const regionShotKey = hotkeys.getActiveKey('regionShot');
     const pastePinKey = hotkeys.getActiveKey('pastePin');
+    const historyKey = hotkeys.getActiveKey('history');
     const quitKey = hotkeys.getActiveKey('quit');
     const visibilityKey = hotkeys.getActiveKey('visibility');
-    createTray({ annotateKey, newBoardKey, regionShotKey, pastePinKey, quitKey, visibilityKey });
+    createTray({ annotateKey, newBoardKey, regionShotKey, pastePinKey, historyKey, quitKey, visibilityKey });
 
     let body;
     if (!annotateKey) body = '窗口标注快捷键注册失败（可在托盘「快捷键设置…」调整）';
-    else body = `截图:${fmtKey(regionShotKey)} · 贴图:${fmtKey(pastePinKey)} · 标注:${fmtKey(annotateKey)} · 白板:${fmtKey(newBoardKey)}`;
+    else body = `截图:${fmtKey(regionShotKey)} · 贴图:${fmtKey(pastePinKey)} · 白板:${fmtKey(newBoardKey)} · 历史:${fmtKey(historyKey)}`;
     body += visibilityKey ? ` · 隐藏:${fmtKey(visibilityKey)}` : ' · 隐藏快捷键未生效';
     notify({ title: `Window Annotator ${APP_VERSION} 正在后台运行`, body }).show();
     if (!process.env.WA_TEST) {
       pinManager.restorePinnedCanvases();
+      // 合并为单次启动维护任务：先执行已归档自动淘汰，再紧接安全回收孤立 item_*.png（免除重复扫盘）。
       setTimeout(() => {
         try {
-          const extraRefs = pinManager.getReferencedItemAssets();
-          if (typeof store.loadAll === 'function') {
-            const allWin = store.loadAll();
-            for (const list of Object.values(allWin || {})) {
-              for (const rel of canvasStore.extractItemAssetFiles(list)) extraRefs.add(rel);
-            }
-          }
-          canvasStore.pruneOrphanItemAssets(extraRefs);
+          historyManager.runRetention({ minAgeMs: 0 });
         } catch { /* 忽略启动异步清理异常 */ }
-      }, 1500).unref();
+      }, 2000).unref();
       setTimeout(() => checkUpdates(false), 15000).unref();
       setInterval(() => checkUpdates(false), 12 * 60 * 60 * 1000).unref();
     }
 
     // 不在启动时拉起 UIA 读取器(那会立刻扫前台窗口、拖慢开机);等真有标注浮层再按需启动,见 syncReader
-    console.log(`Window Annotator 已启动:截图=${regionShotKey || '未生效'} 贴图=${pastePinKey || '未生效'} 标注=${annotateKey || '未生效'} 白板=${newBoardKey || '未生效'} 退出=${quitKey || '未生效'} 跟随滚动=${scrollFollow ? 'UIA(按需)' : '关'}`);
+    console.log(`Window Annotator 已启动:截图=${regionShotKey || '未生效'} 贴图=${pastePinKey || '未生效'} 标注=${annotateKey || '未生效'} 白板=${newBoardKey || '未生效'} 历史=${historyKey || '未生效'} 退出=${quitKey || '未生效'} 跟随滚动=${scrollFollow ? 'UIA(按需)' : '关'}`);
 
     trackLoop();
   });
@@ -1073,5 +1244,5 @@ app.on('window-all-closed', () => {}); // 没有覆盖层时也保持后台驻�
 
 module.exports = {
   createOverlay, setDrawMode, toggleAnnotate, overlays, checkTitle, shotsDir, toggleVisibility, trayMenuState,
-  pinManager, snipManager, canvasStore, hotkeys, openHotkeysWindow,
+  pinManager, snipManager, historyManager, canvasStore, hotkeys, openHotkeysWindow,
 };

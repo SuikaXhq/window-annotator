@@ -241,6 +241,7 @@
   async function renderBoardPng({
     surfaceKind = 'board',
     bgImage = null,
+    bgColor = '#ffffff',
     imageSize = null,
     canvasSize,
     items,
@@ -299,11 +300,12 @@
 
     const list = Array.isArray(items) ? items : [];
 
-    // 第 1 层：底图（图片贴图原图 / 纯白底）
+    // 第 1 层：底图（图片贴图原图 / 纯色底）
+    const resolvedBgColor = bgColor || '#ffffff';
     if (baseImg) {
       ctx.drawImage(baseImg, 0, 0, outW, outH);
     } else {
-      ctx.fillStyle = '#ffffff';
+      ctx.fillStyle = resolvedBgColor;
       ctx.fillRect(0, 0, outW, outH);
     }
 
@@ -317,19 +319,16 @@
     }
     ctx.restore();
 
-    // 第 3 层：荧光笔层（multiply 混合，可自然透出底图与 stamp 贴片内容）
-    const hlUrl = buildSvgLayerUrl(
-      hlLayer,
-      canvasW,
-      canvasH,
-      outW,
-      outH,
-      'path { fill: none; stroke-linecap: butt; stroke-linejoin: round; opacity: 0.38; mix-blend-mode: multiply; }'
-    );
+    // 第 3 层：荧光笔层（常规亮底/图底走 multiply 混合；深炭底自动切 source-over + normal 避免变黑隐身）
+    const isDarkSolidBg = !baseImg && colorLuminance(resolvedBgColor) < 0.3;
+    const hlCss = isDarkSolidBg
+      ? 'path { fill: none; stroke-linecap: butt; stroke-linejoin: round; opacity: 0.48; mix-blend-mode: normal; }'
+      : 'path { fill: none; stroke-linecap: butt; stroke-linejoin: round; opacity: 0.38; mix-blend-mode: multiply; }';
+    const hlUrl = buildSvgLayerUrl(hlLayer, canvasW, canvasH, outW, outH, hlCss);
     if (hlUrl) {
       const hlImg = await loadImage(hlUrl);
       ctx.save();
-      ctx.globalCompositeOperation = 'multiply';
+      ctx.globalCompositeOperation = isDarkSolidBg ? 'source-over' : 'multiply';
       ctx.drawImage(hlImg, 0, 0, outW, outH);
       ctx.restore();
     }
@@ -375,9 +374,24 @@
     return renderBoardPng(Object.assign({}, opts, { maxEdge: 480 }));
   }
 
+  // 直接从 items 数组离屏合成高清 PNG（不依赖 overlay.js DOM，专供历史画布库补缩略图与零弹窗高清导出）。
+  async function renderItemsPng(opts = {}) {
+    const vr = window.WAVectorRender;
+    const colors = opts.colors || (vr && vr.DEFAULT_COLORS) || null;
+    const built = vr && typeof vr.buildLayersFromItems === 'function'
+      ? vr.buildLayersFromItems(opts.items, colors, window.devicePixelRatio || 1)
+      : { hlLayer: null, inkLayer: null };
+    return renderBoardPng(Object.assign({}, opts, {
+      colors,
+      hlLayer: built.hlLayer,
+      inkLayer: built.inkLayer,
+    }));
+  }
+
   window.WAExportCanvas = {
     renderBoardPng,
     renderThumbnail,
+    renderItemsPng,
     clampExportDims,
     MAX_EXPORT_EDGE,
     MAX_EXPORT_PIXELS,

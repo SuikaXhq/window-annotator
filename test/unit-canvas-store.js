@@ -301,6 +301,114 @@ try {
       fs.rmSync(emptyDir, { recursive: true, force: true });
     }
   });
+
+  // 14) saveThumb 默认不篡改业务 updatedAt，且维护 thumbUpdatedAt
+  check('saveThumb 默认不修改 updatedAt 且更新 thumbUpdatedAt', () => {
+    const bid = store.generateBoardId();
+    store.saveBoard({ id: bid, status: 'archived', canvasSize: { width: 560, height: 400 } }, [
+      { id: 1, type: 'pen', color: 'red', points: [[1, 1], [10, 10]] },
+    ]);
+    // 手工把索引 updatedAt 改到过去，便于严格验证 saveThumb 不覆写
+    const idxFile = path.join(tmpRoot, 'index.json');
+    const rawIdx = JSON.parse(fs.readFileSync(idxFile, 'utf8'));
+    rawIdx.canvases[bid].updatedAt = 1700000000000;
+    fs.writeFileSync(idxFile, JSON.stringify(rawIdx, null, 2));
+
+    const freshStore = createCanvasStore({ baseDir: tmpRoot });
+    const ok = freshStore.saveThumb(bid, Buffer.from([0x89, 0x50, 0x4e, 0x47, 7, 8]));
+    assert.strictEqual(ok, true);
+    const meta = freshStore.getCanvasMeta(bid);
+    assert.strictEqual(meta.updatedAt, 1700000000000);
+    assert.ok(Number.isFinite(meta.thumbUpdatedAt) && meta.thumbUpdatedAt > 1700000000000);
+    freshStore.deleteCanvas(bid);
+  });
+
+  // 15) renameCanvas 持久化 titleCustomized、空串恢复默认、不修改 updatedAt，且 saveBoard/saveImagePin 保护自定义标题
+  check('renameCanvas 持久化自定义标题且活跃画布二次保存不覆盖', () => {
+    const bid = store.generateBoardId();
+    const rec = store.saveBoard({ id: bid, status: 'pinned', canvasSize: { width: 560, height: 400 } }, [
+      { id: 1, type: 'pen', color: 'red', points: [[0, 0], [5, 5]] },
+    ]);
+    const oldUpdated = rec.updatedAt;
+    const renamed = store.renameCanvas(bid, '  系统架构草图  ');
+    assert.ok(renamed);
+    assert.strictEqual(renamed.title, '系统架构草图');
+    assert.strictEqual(renamed.titleCustomized, true);
+    assert.strictEqual(renamed.updatedAt, oldUpdated);
+
+    // 模拟活跃白板内存携带旧默认标题触发二次 saveBoard，必须保留自定义标题
+    const afterSave = store.saveBoard({ id: bid, title: '白板 旧标题', status: 'pinned', canvasSize: { width: 560, height: 400 } }, [
+      { id: 1, type: 'pen', color: 'red', points: [[0, 0], [8, 8]] },
+    ]);
+    assert.strictEqual(afterSave.title, '系统架构草图');
+    assert.strictEqual(afterSave.titleCustomized, true);
+
+    // 清空重命名恢复按 createdAt 生成的默认标题
+    const reset = store.renameCanvas(bid, '   ');
+    assert.strictEqual(reset.titleCustomized, false);
+    assert.ok(reset.title.startsWith('白板 '));
+    store.deleteCanvas(bid);
+  });
+
+  // 16) syncWindowMeta 升级补写 contentHash 不刷 updatedAt，内容变更失效并删除旧缩略图，清空同步删缩略图
+  check('syncWindowMeta 平滑升级 contentHash、保护自定义标题并在变更/清空时清理缩略图', () => {
+    const key = 'Code.exe|app.js - Visual Studio Code';
+    const itemsA = [{ id: 1, type: 'rect', color: 'red', from: [0, 0], to: [40, 40] }];
+    const rec1 = store.syncWindowMeta(key, itemsA, { initialTimestamp: 1700000100000 });
+    assert.ok(rec1);
+    assert.strictEqual(rec1.createdAt, 1700000100000);
+    assert.strictEqual(rec1.updatedAt, 1700000100000);
+    assert.ok(typeof rec1.contentHash === 'string' && rec1.contentHash.length === 12);
+
+    store.saveThumb(rec1.id, Buffer.from([0x89, 0x50, 0x4e, 0x47, 1, 2]));
+    const thumbPath = store.getThumbPath(rec1.id);
+    assert.ok(fs.existsSync(thumbPath));
+    store.renameCanvas(rec1.id, '代码评审重点');
+
+    // 模拟旧版无 contentHash 索引：删掉 contentHash 重新加载后同步同内容，不得改 updatedAt 或清缩略图
+    const idxFile = path.join(tmpRoot, 'index.json');
+    const rawIdx = JSON.parse(fs.readFileSync(idxFile, 'utf8'));
+    delete rawIdx.canvases[rec1.id].contentHash;
+    fs.writeFileSync(idxFile, JSON.stringify(rawIdx, null, 2));
+
+    const upgraded = createCanvasStore({ baseDir: tmpRoot });
+    const recSame = upgraded.syncWindowMeta(key, itemsA);
+    assert.strictEqual(recSame.updatedAt, 1700000100000);
+    assert.strictEqual(recSame.title, '代码评审重点');
+    assert.strictEqual(recSame.titleCustomized, true);
+    assert.ok(recSame.thumbFile && fs.existsSync(thumbPath));
+    assert.ok(typeof recSame.contentHash === 'string' && recSame.contentHash.length === 12);
+
+    // 内容真实变更：更新 contentHash、保留自定义标题、删除旧缩略图文件并置空 thumbFile
+    const itemsB = [...itemsA, { id: 2, type: 'note', color: 'blue', x: 10, y: 10, text: '补充说明' }];
+    const recChanged = upgraded.syncWindowMeta(key, itemsB);
+    assert.notStrictEqual(recChanged.contentHash, recSame.contentHash);
+    assert.strictEqual(recChanged.title, '代码评审重点');
+    assert.strictEqual(recChanged.thumbFile, null);
+    assert.strictEqual(fs.existsSync(thumbPath), false);
+
+    // 再写缩略图后清空窗口标注：应同步清理索引与磁盘缩略图
+    upgraded.saveThumb(recChanged.id, Buffer.from([0x89, 0x50, 0x4e, 0x47, 3, 4]));
+    assert.ok(fs.existsSync(thumbPath));
+    upgraded.syncWindowMeta(key, []);
+    assert.strictEqual(upgraded.getCanvasMeta(recChanged.id), null);
+    assert.strictEqual(fs.existsSync(thumbPath), false);
+  });
+
+  // 17) pruneOrphanItemAssets 支持 minAgeMs 宽限期保护刚粘贴的未落盘贴片
+  check('pruneOrphanItemAssets 在 minAgeMs 宽限期内跳过新建未引用贴片', () => {
+    const freshRel = store.saveItemAsset(Buffer.from([0x89, 0x50, 0x4e, 0x47, 9, 9, 9]));
+    const freshAbs = path.join(tmpRoot, freshRel);
+    assert.strictEqual(fs.existsSync(freshAbs), true);
+    // 15 秒宽限期内不删刚写入文件
+    const removedWithinGrace = store.pruneOrphanItemAssets([], { minAgeMs: 15000 });
+    assert.strictEqual(removedWithinGrace, 0);
+    assert.strictEqual(fs.existsSync(freshAbs), true);
+    // minAgeMs = 0 时立即回收
+    const removedNow = store.pruneOrphanItemAssets([], { minAgeMs: 0 });
+    assert.ok(removedNow >= 1);
+    assert.strictEqual(fs.existsSync(freshAbs), false);
+  });
 } finally {
   fs.rmSync(tmpRoot, { recursive: true, force: true });
 }
