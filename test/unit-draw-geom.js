@@ -287,5 +287,66 @@ check('getSelectionSpec 返回右上角外侧 deleteBtn 且不与任何控制柄
   assert.ok(zSpec.deleteBtn.x - 260 < rSpec.deleteBtn.x - 260);
 });
 
+// 9) 全形状精确局部擦除（rect 无缝 C 形保留直角、ellipse 光滑弧段、arrow 擦尾/擦中/擦尖、直带 hl 截断）
+check('eraseItemWithCircle 精确模式支持 rect/ellipse/arrow/直带 hl 局部截断而不整块消失', () => {
+  let seq = 200;
+  const allocId = () => seq++;
+
+  // 9a) rect：擦底边中段 (100, 100) 半径 20 -> 闭合接缝无缝合并为 1 条连续 C 形 sharp pen，且不会整个消失
+  const rect = { id: 1, type: 'rect', style: 'clean', color: 'blue', strokeWidth: 3, from: [0, 0], to: [200, 100] };
+  const rRes = geom.eraseItemWithCircle(rect, [100, 100], 20, { mode: 'precision', allocId });
+  assert.strictEqual(rRes.action, 'split');
+  assert.strictEqual(rRes.items.length, 1);
+  assert.strictEqual(rRes.items[0].type, 'pen');
+  assert.strictEqual(rRes.items[0].sharp, true);
+  assert.strictEqual(rRes.items[0].color, 'blue');
+  assert.ok(geom.sharpPath(rRes.items[0].points).includes('L') && !geom.sharpPath(rRes.items[0].points).includes('Q'));
+
+  // 9b) rect：擦左右两条边中段连续两下 -> 拆成上下 2 段
+  const rLeft = geom.eraseItemWithCircle(rect, [0, 50], 15, { mode: 'precision', allocId });
+  assert.strictEqual(rLeft.action, 'split');
+  assert.strictEqual(rLeft.items.length, 1);
+  const rBoth = geom.eraseItemWithCircle(rLeft.items[0], [200, 50], 15, { mode: 'precision', allocId });
+  assert.strictEqual(rBoth.action, 'split');
+  assert.strictEqual(rBoth.items.length, 2);
+
+  // 9c) ellipse：擦顶部中段 (100, 0) 半径 18 -> 保留 1 条光滑开口弧段（sharp pen）
+  const ell = { id: 2, type: 'ellipse', style: 'clean', color: 'green', strokeWidth: 3, from: [0, 0], to: [200, 100] };
+  const eRes = geom.eraseItemWithCircle(ell, [100, 0], 18, { mode: 'precision', allocId });
+  assert.strictEqual(eRes.action, 'split');
+  assert.strictEqual(eRes.items.length, 1);
+  assert.strictEqual(eRes.items[0].type, 'pen');
+  assert.ok(eRes.items[0].points.length >= 20);
+
+  // 9d) arrow 擦尾 -> 缩短为更短的完整 arrow（保留箭尖）
+  const arrow = { id: 3, type: 'arrow', style: 'clean', color: 'red', strokeWidth: 4, from: [0, 50], to: [200, 50] };
+  const aTail = geom.eraseItemWithCircle(arrow, [10, 50], 25, { mode: 'precision', allocId });
+  assert.strictEqual(aTail.action, 'split');
+  assert.strictEqual(aTail.items.length, 1);
+  assert.strictEqual(aTail.items[0].type, 'arrow');
+  assert.ok(aTail.items[0].from[0] > 30 && aTail.items[0].to[0] === 200);
+
+  // 9e) arrow 擦中段 -> 尾段变 line，前段保留为带尖 arrow
+  const aMid = geom.eraseItemWithCircle(arrow, [100, 50], 20, { mode: 'precision', allocId });
+  assert.strictEqual(aMid.action, 'split');
+  assert.strictEqual(aMid.items.length, 2);
+  assert.ok(aMid.items.some((x) => x.type === 'line') && aMid.items.some((x) => x.type === 'arrow'));
+
+  // 9f) arrow 擦箭尖 (200, 50) -> 箭尖消失，剩箭杆 line
+  const aTip = geom.eraseItemWithCircle(arrow, [200, 50], 25, { mode: 'precision', allocId });
+  assert.strictEqual(aTip.action, 'split');
+  assert.strictEqual(aTip.items.length, 1);
+  assert.strictEqual(aTip.items[0].type, 'line');
+  assert.ok(aTip.items[0].to[0] < 180);
+
+  // 9g) 直带 hl 擦中段 -> 拆为 2 条较短的直带 hl
+  const hl = { id: 4, type: 'hl', color: 'amber', strokeWidth: 16, from: [0, 80], to: [200, 80] };
+  const hMid = geom.eraseItemWithCircle(hl, [100, 80], 20, { mode: 'precision', allocId });
+  assert.strictEqual(hMid.action, 'split');
+  assert.strictEqual(hMid.items.length, 2);
+  assert.strictEqual(hMid.items[0].type, 'hl');
+  assert.strictEqual(hMid.items[1].type, 'hl');
+});
+
 console.log(fails === 0 ? `ALL PASS (${n})` : `${fails}/${n} FAILED`);
 process.exit(fails === 0 ? 0 : 1);

@@ -58,8 +58,9 @@
       <button class="tool" data-tool="select" title="选择与编辑 (V)">
         <svg class="ic" viewBox="0 0 24 24"><path d="M5 4l6.2 15.5 2.4-5.7 5.7-2.4z"/></svg></button>
       <button class="tool active" data-tool="pen"    title="画笔 (1)">✏️</button>
-      <button class="tool" data-tool="arrow"  title="箭头 (2)">↗</button>
-      <button class="tool has-sub" id="shape-btn" data-tool="rect" data-shape="rect" title="形状：方框 (3) · 悬停切换椭圆 / 直线">
+      <button class="tool has-sub" id="arrow-btn" data-tool="arrow" data-line="arrow" title="线条：箭头 (2) · 悬停切换直线">
+        <span id="arrow-btn-icon">↗</span></button>
+      <button class="tool has-sub" id="shape-btn" data-tool="rect" data-shape="rect" title="形状：方框 (3) · 悬停切换椭圆">
         <span id="shape-btn-icon">▭</span></button>
       <button class="tool" data-tool="hl"     title="荧光笔(划一道自动拉平) (4)">▆</button>
       <button class="tool" data-tool="note"   title="文字便签 (5)">Aa</button>
@@ -84,14 +85,20 @@
       <button id="board-close" title="关闭并归档到历史 (Ctrl+W)">×</button>
     </div>
 
-    <!-- 形状悬停展开菜单（鼠标悬停主栏形状按钮时浮出切换矩形/椭圆/直线） -->
-    <div id="shape-popover" aria-hidden="true">
-      <button class="shape-opt active" data-shape-opt="rect" title="方框 (3) · 按住 Shift 锁正方形">
-        <svg class="ic" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/></svg><span>方框</span></button>
-      <button class="shape-opt" data-shape-opt="ellipse" title="椭圆/正圆 (O) · 按住 Shift 锁正圆">
-        <svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg><span>椭圆</span></button>
-      <button class="shape-opt" data-shape-opt="line" title="直线 (L) · 按住 Shift 吸附 45°">
+    <!-- 线条悬停展开菜单（鼠标悬停主栏箭头按钮时浮出切换箭头/直线） -->
+    <div id="arrow-popover" class="tool-popover" aria-hidden="true">
+      <button class="pop-opt active" data-line-opt="arrow" title="箭头 (2) · 按住 Shift 吸附 45°">
+        <svg class="ic" viewBox="0 0 24 24"><path d="M5 19L19 5M11 5h8v8"/></svg><span>箭头</span></button>
+      <button class="pop-opt" data-line-opt="line" title="直线 (L) · 按住 Shift 吸附 45°">
         <svg class="ic" viewBox="0 0 24 24"><path d="M5 19L19 5"/></svg><span>直线</span></button>
+    </div>
+
+    <!-- 形状悬停展开菜单（鼠标悬停主栏形状按钮时浮出切换方框/椭圆） -->
+    <div id="shape-popover" class="tool-popover" aria-hidden="true">
+      <button class="pop-opt active" data-shape-opt="rect" title="方框 (3) · 按住 Shift 锁正方形">
+        <svg class="ic" viewBox="0 0 24 24"><rect x="4" y="6" width="16" height="12" rx="1"/></svg><span>方框</span></button>
+      <button class="pop-opt" data-shape-opt="ellipse" title="椭圆/正圆 (O) · 按住 Shift 锁正圆">
+        <svg class="ic" viewBox="0 0 24 24"><ellipse cx="12" cy="12" rx="8" ry="6"/></svg><span>椭圆</span></button>
     </div>
 
     <!-- 按需上下文副栏（仅当前工具或选中对象需要粗细/大小/颜色/风格/橡皮模式/序号微调时显现） -->

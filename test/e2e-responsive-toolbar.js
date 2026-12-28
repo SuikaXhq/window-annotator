@@ -68,6 +68,24 @@ app.whenReady().then(async () => {
   check('320px keeps core drawing, undo and done visible', tiny.coreVisible && tiny.undoVisible && tiny.doneVisible, JSON.stringify(tiny));
   check('320px toolbar stays inside the target window', tiny.fits, JSON.stringify(tiny));
 
+  // 验证窄窗下副栏折行时，每一行最左侧可见分区均无多余分隔竖线 (.has-sep)
+  const wrapSepClean = await w.webContents.executeJavaScript(`(async () => {
+    selectTool('arrow'); // 展示 粗细 + 颜色 + 风格 三个分区，在 320px 下触发折行
+    await new Promise((r) => requestAnimationFrame(() => requestAnimationFrame(r)));
+    const parts = Array.from(document.querySelectorAll('#sub-toolbar .sub-part.show'));
+    if (parts.length < 2) return { ok: false, reason: 'too few parts' };
+    const rowFirsts = [];
+    let lastTop = -999;
+    for (const p of parts) {
+      if (Math.abs(p.offsetTop - lastTop) > 6) {
+        rowFirsts.push({ id: p.id, top: p.offsetTop, hasSep: p.classList.contains('has-sep') });
+        lastTop = p.offsetTop;
+      }
+    }
+    return { ok: rowFirsts.length >= 2 && rowFirsts.every((r) => !r.hasSep), rowFirsts };
+  })()`);
+  check('320px wrapped subbar removes leading separator on every wrapped row', wrapSepClean.ok, JSON.stringify(wrapSepClean));
+
   const moreWorks = await w.webContents.executeJavaScript(`(() => {
     const btn = document.getElementById('more-toggle');
     const panel = document.getElementById('more-panel');
