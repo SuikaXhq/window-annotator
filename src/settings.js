@@ -5,13 +5,20 @@ const fs = require('fs');
 const path = require('path');
 const crypto = require('crypto');
 
-const DEFAULT_FILE = path.join(__dirname, '..', 'data', 'settings.json');
+let defaultDataDir = path.join(__dirname, '..', 'data');
 let cache = null;
 let cachedFile = null;
 
+function setDefaultDataDir(dir) {
+  if (!dir) return;
+  defaultDataDir = String(dir);
+  cache = null;
+  cachedFile = null;
+}
+
 function getFilePath() {
   const custom = process.env.WA_SETTINGS_FILE;
-  return (custom && String(custom).trim()) ? String(custom).trim() : DEFAULT_FILE;
+  return (custom && String(custom).trim()) ? String(custom).trim() : path.join(defaultDataDir, 'settings.json');
 }
 
 function reload() {
@@ -48,4 +55,4 @@ function set(key, value) {
   }
 }
 
-module.exports = { get, set, getFilePath, reload };
+module.exports = { get, set, getFilePath, setDefaultDataDir, reload };
