@@ -93,14 +93,22 @@ app.whenReady().then(async () => {
       && initState.stepInMainOrMore && initState.colorsInSub, JSON.stringify(initState));
     check('初始 undo 与 redo 均处于禁用态，且 #stamps 图层位于 #canvas 之下', initState.undoDisabled && initState.redoDisabled && initState.stampsBeforeCanvas);
 
-    // 1b) 形状合并按钮悬停展开与副栏按需显隐验证（loupe/select 空选隐藏，eraser 仅显模式）
+    // 1b) 线条（箭头/直线）与形状（方框/椭圆）悬停展开菜单 & 副栏按需显隐验证
     const uxCheck = await js(`(() => {
+      const arrowBtn = document.getElementById('arrow-btn');
+      const arrowPop = document.getElementById('arrow-popover');
       const shapeBtn = document.getElementById('shape-btn');
-      const pop = document.getElementById('shape-popover');
+      const shapePop = document.getElementById('shape-popover');
+
+      arrowBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
+      const arrowPopOpened = arrowPop.classList.contains('open');
+      arrowPop.querySelector('[data-line-opt="line"]').click();
+      const afterLine = { tool, lineAttr: arrowBtn.dataset.line, popClosed: !arrowPop.classList.contains('open'), optCount: arrowPop.querySelectorAll('[data-line-opt]').length };
+
       shapeBtn.dispatchEvent(new MouseEvent('mouseenter', { bubbles: true }));
-      const popOpened = pop.classList.contains('open');
-      pop.querySelector('[data-shape-opt="ellipse"]').click();
-      const afterEll = { tool, shapeAttr: shapeBtn.dataset.shape, popClosed: !pop.classList.contains('open'), subVis: document.getElementById('sub-toolbar').classList.contains('visible'), styleVis: document.getElementById('sub-style-part').classList.contains('show') };
+      const popOpened = shapePop.classList.contains('open');
+      shapePop.querySelector('[data-shape-opt="ellipse"]').click();
+      const afterEll = { tool, shapeAttr: shapeBtn.dataset.shape, popClosed: !shapePop.classList.contains('open'), optCount: shapePop.querySelectorAll('[data-shape-opt]').length, subVis: document.getElementById('sub-toolbar').classList.contains('visible'), styleVis: document.getElementById('sub-style-part').classList.contains('show') };
 
       selectTool('loupe');
       const loupeSubVis = document.getElementById('sub-toolbar').classList.contains('visible');
@@ -114,10 +122,11 @@ app.whenReady().then(async () => {
         widthsShown: document.getElementById('sub-widths').classList.contains('show'),
       };
       selectTool('pen');
-      return { popOpened, afterEll, loupeSubVis, selectEmptySubVis, eraserSub };
+      return { arrowPopOpened, afterLine, popOpened, afterEll, loupeSubVis, selectEmptySubVis, eraserSub };
     })()`);
-    check('形状按钮悬停展开切换椭圆同步主图标，且副栏对 loupe/select空选隐藏、eraser 仅显橡皮模式',
-      uxCheck.popOpened && uxCheck.afterEll.tool === 'ellipse' && uxCheck.afterEll.shapeAttr === 'ellipse' && uxCheck.afterEll.popClosed && uxCheck.afterEll.subVis && uxCheck.afterEll.styleVis
+    check('箭头/直线与方框/椭圆分别悬停合并切换同步主图标，且副栏按需显隐正确',
+      uxCheck.arrowPopOpened && uxCheck.afterLine.tool === 'line' && uxCheck.afterLine.lineAttr === 'line' && uxCheck.afterLine.popClosed && uxCheck.afterLine.optCount === 2
+      && uxCheck.popOpened && uxCheck.afterEll.tool === 'ellipse' && uxCheck.afterEll.shapeAttr === 'ellipse' && uxCheck.afterEll.popClosed && uxCheck.afterEll.optCount === 2 && uxCheck.afterEll.subVis && uxCheck.afterEll.styleVis
       && !uxCheck.loupeSubVis && !uxCheck.selectEmptySubVis
       && uxCheck.eraserSub.subVis && uxCheck.eraserSub.eraserShown && !uxCheck.eraserSub.colorsShown && !uxCheck.eraserSub.widthsShown,
       JSON.stringify(uxCheck));
@@ -328,14 +337,28 @@ app.whenReady().then(async () => {
       window.dispatchEvent(new KeyboardEvent('keydown', { key: 'y', ctrlKey: true, bubbles: true }));
       const countAfterRedo = items.length;
 
-      return { eraserMode, countBefore, countAfterSplit, origGone, countAfterUndo, origBack, countAfterRedo };
+      // 验证精确橡皮擦对矩形局部擦除（只切开底边保留 1 条直角 C 形，不整块删光，且 Ctrl+Z 一步恢复原矩形）
+      const rectId = nextId++;
+      addItem({ id: rectId, type: 'rect', style: 'clean', color: 'blue', strokeWidth: 3, from: [320, 290], to: [480, 370] });
+      const nBeforeRectErase = items.length;
+      svg.dispatchEvent(new MouseEvent('mousedown', { bubbles: true, clientX: 400, clientY: 370, button: 0, buttons: 1 }));
+      window.dispatchEvent(new MouseEvent('mouseup', { bubbles: true, clientX: 400, clientY: 370, button: 0 }));
+      const nAfterRectErase = items.length;
+      const cutPiece = items[items.length - 1];
+      const cutHasMiter = !!(cutPiece && cutPiece.type === 'pen' && cutPiece.sharp && elCache.get(cutPiece.id).classList.contains('rect-clean'));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'z', ctrlKey: true, bubbles: true }));
+      const rectRestored = items.some((it) => it.id === rectId && it.type === 'rect');
+
+      return { eraserMode, countBefore, countAfterSplit, origGone, countAfterUndo, origBack, countAfterRedo, nBeforeRectErase, nAfterRectErase, cutHasMiter, rectRestored };
     })()`);
     await sleep(100);
-    check('精确橡皮擦持久化设置、将长笔迹中段截断为 2 段且单次 Ctrl+Z/Ctrl+Y 原子复原与重做',
+    check('精确橡皮擦持久化设置、将长笔迹中段截断为 2 段、矩形局部擦除保留直角 C 形且单次 Ctrl+Z/Ctrl+Y 原子复原',
       eraserRes.eraserMode === 'precision' && settings.get('eraserMode') === 'precision'
       && eraserRes.countAfterSplit === eraserRes.countBefore + 1 && eraserRes.origGone
       && eraserRes.countAfterUndo === eraserRes.countBefore && eraserRes.origBack
-      && eraserRes.countAfterRedo === eraserRes.countBefore + 1, JSON.stringify(eraserRes));
+      && eraserRes.countAfterRedo === eraserRes.countBefore + 1
+      && eraserRes.nAfterRectErase === eraserRes.nBeforeRectErase && eraserRes.cutHasMiter && eraserRes.rectRestored,
+      JSON.stringify(eraserRes));
 
     // 7) 画布内 Ctrl+V 粘贴剪贴板图片 -> assets/item_*.png 落盘、JSON 无 base64、自动选中、橡皮擦保护 stamp
     const testStampImg = makeSolidPngImage(80, 60, 20, 180, 90);
