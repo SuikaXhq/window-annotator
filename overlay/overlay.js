@@ -2242,6 +2242,15 @@ function updateChipTitle(annotateKey) {
   else chip.title = annotateKey ? `标注这个窗口 (${annotateKey})` : '标注这个窗口';
 }
 
+function applyUiTheme(theme) {
+  const normalized = theme === 'glass' ? 'glass' : 'simple';
+  document.body.dataset.theme = normalized;
+  requestAnimationFrame(() => {
+    if (mode === 'draw') placeInk(false);
+    syncSubToolbarSeps();
+  });
+}
+
 ipcRenderer.on('init', (e, data) => {
   data = data || {};
   initSeq++;
@@ -2257,6 +2266,7 @@ ipcRenderer.on('init', (e, data) => {
 
   surfaceKind = (data.surfaceKind === 'board' || data.surfaceKind === 'image') ? data.surfaceKind : 'window';
   document.body.dataset.surface = surfaceKind;
+  if (data.uiTheme === 'simple' || data.uiTheme === 'glass') applyUiTheme(data.uiTheme);
   if (data.drawStyle === 'clean' || data.drawStyle === 'sketch') drawStyle = data.drawStyle;
   else drawStyle = 'clean';
   if (data.eraserMode === 'object' || data.eraserMode === 'precision') eraserMode = data.eraserMode;
@@ -2315,6 +2325,12 @@ ipcRenderer.on('eraser-mode-updated', (_e, data) => {
   if (data && (data.mode === 'object' || data.mode === 'precision')) {
     eraserMode = data.mode;
     syncEraserModeUI();
+  }
+});
+
+ipcRenderer.on('ui-theme-updated', (_e, data) => {
+  if (data && (data.theme === 'simple' || data.theme === 'glass')) {
+    applyUiTheme(data.theme);
   }
 });
 

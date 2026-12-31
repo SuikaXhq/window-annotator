@@ -94,3 +94,14 @@
   4. **完整 Undo/Redo、画布内 `Ctrl+V` 贴片与 5 层高保真导出**（`src/draw-history.js`、`src/canvas-store.js`、`overlay/export-canvas.js`）：
      - 补齐 Redo（`Ctrl+Y` / `Ctrl+Shift+Z`）与清空本画布一键救回；涂鸦态 `Ctrl+V` 粘贴图片以 `data/canvases/assets/item_*.png` 独立分片落盘并置于 `#stamps` 底层（支持直接在贴片上涂鸦标注），启动恢复后安全回收孤立贴片；离屏导出按 5 层视觉顺序高清合成，升级双风格便签字体、对比描边、高品质抗锯齿与超大尺寸安全钳制。
 - **详细设计文档**：[2026-12-24-subproject-d-drawing-engine-design.md](superpowers/specs/2026-12-24-subproject-d-drawing-engine-design.md)
+
+---
+
+### 体验与稳定性优化：界面主题切换、截图栏改版与 Win32 GDI 抓屏（已完成）
+
+- **目标**：提供类似 Snipaste 的清爽浅白简洁主题并支持随时切回液态玻璃、精简截图选区操作栏、彻底解决 Windows DXGI 抓屏超时报错。
+- **核心交付**：
+  1. **全局界面主题切换**（`settings.uiTheme`，默认 `simple` 简洁风，支持托盘一键热切换 `glass` 液态玻璃）：同步覆盖窗口标注/白板/贴图主副工具栏与浮层、截图选区操作栏与托盘自绘菜单，简洁风去除毛玻璃模糊与果冻横向过冲动效，改用 120ms 轻淡入并保留 `overlay.html` 缺省玻璃态确保既有动画回归零破坏。
+  2. **截图选区操作栏改版**（`snip/snip.{html,css,js}`）：按钮调整为 `[贴图图标] [保存图标] | [× 取消] [复制（最右绿色主按钮）]`，贴图与保存仅留图标不加文字标签。
+  3. **Win32 GDI 双引擎抓屏**（`src/win32.js`、`src/screen-capture.js`、`src/snip-manager.js`、`main.js`）：基于 `koffi` 实现原生 Win32 GDI `BitBlt(SRCCOPY | CAPTUREBLT)` + `GetDIBits` top-down BGRA 抓屏（自动 Alpha 归一化与严格句柄释放），Windows 正式运行态优先走 GDI 规避 Chromium DXGI `Duplication failed`，失败自动回退 `desktopCapturer`。
+- **详细设计文档**：[2026-12-31-ui-theme-snip-bar-gdi-capture-design.md](superpowers/specs/2026-12-31-ui-theme-snip-bar-gdi-capture-design.md)

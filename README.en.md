@@ -9,7 +9,7 @@
 Annotate live on any window, pop up a floating whiteboard anytime, capture & pin screenshots or clipboard content on top of your desktop, and effortlessly find or export any past canvas later.
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0e8fd8)
-![Version](https://img.shields.io/badge/Version-v2.0.0-e5484d)
+![Version](https://img.shields.io/badge/Version-v2.0.1-e5484d)
 ![Tech](https://img.shields.io/badge/Electron-koffi_FFI-2f9e63)
 ![License](https://img.shields.io/badge/License-MIT-ee9d2b)
 
@@ -46,8 +46,8 @@ Building on the original window-following overlay, all three desktop canvas mode
 - Silent auto-save & thumbnailing: empty boards discard cleanly on close, non-empty boards archive silently into the history library, and open boards automatically restore on next launch.
 
 ### 2. ✂️ Snipaste-Style Multi-Display Capture & Clipboard Pin (`Ctrl+Alt+S` / `Ctrl+Alt+V`)
-- Instant frozen-screen region selector across heterogeneous-DPI displays with Win32 Z-order top-level window snapping, 8-handle/arrow-key fine adjustment, and an 11×11 pixel magnifier with `HEX`/`RGB` color picking (`Shift` to toggle, `C` to copy).
-- One-click post-capture actions: Pin to desktop (`Enter` / double-click), Copy (`Ctrl+C`), or Save PNG (`Ctrl+S`).
+- Native Win32 GDI `BitBlt` screen capture (with automatic `desktopCapturer` fallback) avoids Windows DXGI duplication timeouts across multi-GPU/multi-monitor setups; instant per-display frozen selectors handle heterogeneous DPI, Win32 Z-order window snapping, 8-handle/arrow-key nudging, and an 11×11 pixel magnifier with `HEX`/`RGB` color picking (`Shift` to toggle, `C` to copy).
+- Compact post-capture action bar (`[Pin icon] [Save icon] | [×] [Copy (green)]`): Pin to desktop (`Enter` / double-click), Copy (`Ctrl+C`), or Save PNG (`Ctrl+S`).
 - Clipboard pinning: images become floating image pins preserving 100% original resolution; plain text automatically lays out as a crisp pure-white note card. Double-click any image pin to annotate and export at full source resolution.
 
 ### 3. 🎨 Enhanced Shared Vector Drawing Engine (All Modes)
@@ -62,7 +62,8 @@ Building on the original window-following overlay, all three desktop canvas mode
 - Double-click boards/pins to re-pin to desktop; locate and focus live target windows for window annotations or **convert offline window annotations into standalone whiteboards**; zero-popup offscreen high-res PNG copy/save directly from the library.
 - One-click **"Archive All Desktop Canvases"** in both the library toolbar and tray menu to free renderer memory without losing data, plus configurable auto-retention rules for archived items (default 30 days / 200 items, never touching active canvases or window annotations).
 
-### 5. ⌨️ Configurable Hotkeys & Packaged Windows `.exe`
+### 5. ⌨️ Theme Switching, Configurable Hotkeys & Packaged Windows `.exe`
+- **Live Theme Switching**: Defaults to a clean Snipaste-style flat light theme (`Simple`) with one-click live toggle to the original `Liquid Glass` theme from the tray menu.
 - Visual **"Shortcuts…"** settings window in the tray menu with conflict detection and one-click reset.
 - Packaged NSIS installer (`Setup.exe`) and single-file portable (`portable.exe`) builds, plus a GitHub Actions workflow for automated releases.
 
@@ -79,11 +80,11 @@ All signature features from [yunmin311/window-annotator](https://github.com/yunm
 
 ## 📦 Install
 
-### Option 1: Download `.exe` (Recommended, v2.0.0)
+### Option 1: Download `.exe` (Recommended, v2.0.1)
 
 Download from [GitHub Releases](https://github.com/SuikaXhq/window-annotator/releases):
-- **`Window-Annotator-Setup-2.0.0.exe` (Installer, recommended)**: custom install path, Start Menu/Desktop shortcuts, reliable start-on-login; stores user data in `%APPDATA%\window-annotator\data` so upgrades never lose history.
-- **`Window-Annotator-2.0.0-portable.exe` (Portable)**: single executable, no installation required; stores data in `./data/` alongside the `.exe` (falling back to `%APPDATA%` if read-only).
+- **`Window-Annotator-Setup-2.0.1.exe` (Installer, recommended)**: custom install path, Start Menu/Desktop shortcuts, reliable start-on-login; stores user data in `%APPDATA%\window-annotator\data` so upgrades never lose history.
+- **`Window-Annotator-2.0.1-portable.exe` (Portable)**: single executable, no installation required; stores data in `./data/` alongside the `.exe` (falling back to `%APPDATA%` if read-only).
 
 ### Option 2: Run or Build from Source
 

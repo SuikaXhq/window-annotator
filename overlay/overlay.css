@@ -599,3 +599,244 @@ body[data-surface="image"].draw #board-resize-handles {
 #board-resize-handles .rz-ne { top: 0; right: 0; width: var(--rz-corner); height: var(--rz-corner); cursor: nesw-resize; }
 #board-resize-handles .rz-sw { bottom: 0; left: 0; width: var(--rz-corner); height: var(--rz-corner); cursor: nesw-resize; }
 #board-resize-handles .rz-se { bottom: 0; right: 0; width: var(--rz-corner); height: var(--rz-corner); cursor: nwse-resize; }
+
+/* ============================================================================
+   简洁风主题（Snipaste 经典浅白扁平界面）
+   注：overlay.html 默认无 data-theme 时保持上方液态玻璃样式，保护既有渲染测试零回归；
+   主进程在 init / ui-theme-updated 下发 uiTheme='simple' 时激活本组覆盖规则。
+   ============================================================================ */
+
+@keyframes simple-toolbar-in {
+  0%   { opacity: 0; visibility: visible; transform: translateX(-50%) translateY(-4px); }
+  100% { opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0); }
+}
+@keyframes simple-toolbar-out {
+  0%   { opacity: 1; visibility: visible; transform: translateX(-50%) translateY(0); }
+  100% { opacity: 0; visibility: hidden;  transform: translateX(-50%) translateY(-4px); }
+}
+
+body[data-theme="simple"] #toolbar {
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: #ffffff;
+  border: 1px solid #d4d7de;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .14), 0 1px 3px rgba(0, 0, 0, .08);
+  opacity: 0; visibility: hidden; pointer-events: none;
+  transform: translateX(-50%) translateY(-4px);
+}
+body[data-theme="simple"] #toolbar.shown {
+  animation: simple-toolbar-in .12s ease-out forwards;
+  pointer-events: auto;
+}
+body[data-theme="simple"] #toolbar.hiding {
+  animation: simple-toolbar-out .1s ease-in forwards;
+  pointer-events: none;
+}
+@media (prefers-reduced-motion: reduce) {
+  body[data-theme="simple"] #toolbar.shown {
+    animation: none; opacity: 1; visibility: visible;
+    transform: translateX(-50%) translateY(0); pointer-events: auto;
+  }
+  body[data-theme="simple"] #toolbar.hiding {
+    animation: none; opacity: 0; visibility: hidden; pointer-events: none;
+  }
+}
+
+body[data-theme="simple"] #app-name { color: #6b7280; }
+body[data-theme="simple"] #wheel-mode { color: #64748b; }
+body[data-theme="simple"] #toolbar .sep { background: #e2e5ec; }
+
+body[data-theme="simple"] #tool-ink {
+  border-radius: 5px;
+  background: rgba(22, 119, 255, .12);
+  box-shadow: inset 0 0 0 1px rgba(22, 119, 255, .28);
+  transition: transform .14s ease, width .14s ease;
+}
+
+body[data-theme="simple"] #toolbar button {
+  color: #333842;
+  border-radius: 4px;
+}
+body[data-theme="simple"] #toolbar button:not(:disabled):hover {
+  background: #ebedf2;
+  color: #111827;
+}
+body[data-theme="simple"] #toolbar button.active {
+  color: #1677ff;
+}
+body[data-theme="simple"] #toolbar button.has-sub::after {
+  border-color: transparent transparent rgba(51, 56, 66, .52) transparent;
+}
+body[data-theme="simple"] #toolbar button.has-sub.active::after {
+  border-color: transparent transparent #1677ff transparent;
+}
+
+body[data-theme="simple"] #done {
+  border-radius: 4px !important;
+  background: #16a34a !important;
+  color: #ffffff !important;
+  font-weight: 500;
+}
+body[data-theme="simple"] #done:hover {
+  background: #15803d !important;
+  color: #ffffff !important;
+}
+
+body[data-theme="simple"][data-surface="board"] #toolbar #board-close,
+body[data-theme="simple"][data-surface="image"] #toolbar #board-close {
+  color: #555c68;
+}
+body[data-theme="simple"][data-surface="board"] #toolbar #board-close:hover,
+body[data-theme="simple"][data-surface="image"] #toolbar #board-close:hover {
+  background: #e5484d;
+  color: #ffffff;
+}
+
+/* 简洁风按需上下文副栏 */
+body[data-theme="simple"] #sub-toolbar {
+  top: 54px;
+  border-radius: 6px;
+  padding: 4px 8px;
+  background: #ffffff;
+  border: 1px solid #d4d7de;
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .13), 0 1px 3px rgba(0, 0, 0, .06);
+  transition: opacity .11s ease, transform .12s ease, visibility 0s linear .12s;
+}
+body[data-theme="simple"] #sub-toolbar .sub-part.has-sep {
+  border-left-color: #e2e5ec;
+}
+body[data-theme="simple"] #sub-toolbar .sub-btn {
+  color: #333842;
+  border-radius: 4px;
+}
+body[data-theme="simple"] #sub-toolbar .sub-btn:hover {
+  background: #ebedf2;
+  color: #111827;
+}
+body[data-theme="simple"] #sub-toolbar .sub-btn.active {
+  background: rgba(22, 119, 255, .14);
+  color: #1677ff;
+}
+body[data-theme="simple"] #sub-toolbar .width-btn {
+  border-radius: 4px;
+}
+body[data-theme="simple"] #sub-toolbar .width-btn:hover {
+  background: #ebedf2;
+}
+body[data-theme="simple"] #sub-toolbar .width-btn.active {
+  background: rgba(22, 119, 255, .14);
+}
+body[data-theme="simple"] #sub-toolbar .wdot {
+  background: #333842;
+}
+body[data-theme="simple"] #sub-toolbar .width-btn.active .wdot {
+  background: #1677ff;
+}
+body[data-theme="simple"] #sub-toolbar .sub-seg {
+  background: #eef0f4;
+  border-radius: 5px;
+}
+body[data-theme="simple"] #sub-toolbar .seg-btn {
+  color: #4b5563;
+  border-radius: 4px;
+}
+body[data-theme="simple"] #sub-toolbar .seg-btn:hover {
+  color: #111827;
+}
+body[data-theme="simple"] #sub-toolbar .seg-btn.active {
+  background: #ffffff;
+  color: #1677ff;
+  box-shadow: 0 1px 2px rgba(0, 0, 0, .1);
+}
+body[data-theme="simple"] #step-num-input {
+  background: #f9fafb;
+  border-color: #cfd4dd;
+  color: #1f2329;
+  border-radius: 4px;
+}
+body[data-theme="simple"] #step-num-input:focus {
+  border-color: #1677ff;
+  background: #ffffff;
+}
+body[data-theme="simple"] .swatch.active {
+  border-color: #1677ff;
+  box-shadow: inset 0 0 0 1.5px #ffffff;
+}
+body[data-theme="simple"] .swatch.light {
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .28);
+}
+body[data-theme="simple"] .swatch.light.active {
+  border-color: #1677ff;
+  box-shadow: inset 0 0 0 1px rgba(0, 0, 0, .24);
+}
+body[data-theme="simple"] .swatch.custom {
+  box-shadow: 0 0 0 1px rgba(0, 0, 0, .24);
+}
+
+/* 简洁风线条/形状悬停菜单、清空确认气泡与更多面板 */
+body[data-theme="simple"] .tool-popover,
+body[data-theme="simple"] #clear-confirm,
+body[data-theme="simple"] #more-panel {
+  border-radius: 6px;
+  background: #ffffff;
+  border: 1px solid #d4d7de;
+  box-shadow: 0 4px 14px rgba(0, 0, 0, .14), 0 1px 3px rgba(0, 0, 0, .06);
+}
+body[data-theme="simple"] .tool-popover .pop-opt {
+  color: #333842;
+  border-radius: 4px;
+}
+body[data-theme="simple"] .tool-popover .pop-opt:hover {
+  background: #ebedf2;
+  color: #111827;
+}
+body[data-theme="simple"] .tool-popover .pop-opt.active {
+  background: rgba(22, 119, 255, .14);
+  color: #1677ff;
+}
+body[data-theme="simple"] #clear-confirm-text {
+  color: #1f2329;
+}
+body[data-theme="simple"] #clear-confirm button {
+  border-radius: 4px;
+}
+body[data-theme="simple"] #clear-confirm-cancel {
+  background: #eef0f4;
+  color: #333842;
+}
+body[data-theme="simple"] #clear-confirm-cancel:hover {
+  background: #e2e6ed;
+  color: #111827;
+}
+body[data-theme="simple"] #more-panel button {
+  color: #333842;
+  border-radius: 4px;
+}
+body[data-theme="simple"] #more-panel button:not(:disabled):hover,
+body[data-theme="simple"] #more-panel button.active {
+  background: #ebedf2;
+  color: #1677ff;
+}
+
+/* 简洁风提示胶囊与查看态入口 */
+body[data-theme="simple"] #chip {
+  background: #ffffff;
+  color: #333842;
+  border: 1px solid #d4d7de;
+  box-shadow: 0 2px 8px rgba(0, 0, 0, .14);
+}
+body[data-theme="simple"] #bind-badge,
+body[data-theme="simple"] #ink-badge,
+body[data-theme="simple"] #shot-toast,
+body[data-theme="simple"][data-surface="board"] #board-hud,
+body[data-theme="simple"][data-surface="image"] #board-hud {
+  border-radius: 6px;
+  color: #1f2329;
+  background: #ffffff;
+  border: 1px solid #d4d7de;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, .14);
+}

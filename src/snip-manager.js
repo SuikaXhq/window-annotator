@@ -6,6 +6,7 @@ function createSnipManager({
   BrowserWindow,
   screen,
   desktopCapturer,
+  screenCapture,
   clipboard,
   win32,
   shotGeom,
@@ -16,6 +17,7 @@ function createSnipManager({
   notifySavedShot,
   notify,
   getWindowFilterHwnds,
+  getUiTheme,
 } = {}) {
   let activeSession = null;
 
@@ -74,7 +76,7 @@ function createSnipManager({
 
   async function start() {
     if (activeSession) return false;
-    if (!BrowserWindow || !screen || !desktopCapturer) return false;
+    if (!BrowserWindow || !screen || (!screenCapture && !desktopCapturer)) return false;
 
     const displays = screen.getAllDisplays();
     if (!Array.isArray(displays) || displays.length === 0) {
@@ -100,27 +102,39 @@ function createSnipManager({
       // 创建选区窗前先采集此刻真实可见窗口，避免把选区窗自己计入吸附列表
       const dipWindows = collectDipWindows();
 
-      const maxPhysW = Math.max(1, ...displays.map((d) => Math.round((d.size.width || d.bounds.width) * (d.scaleFactor || 1))));
-      const maxPhysH = Math.max(1, ...displays.map((d) => Math.round((d.size.height || d.bounds.height) * (d.scaleFactor || 1))));
-      const sources = await desktopCapturer.getSources({
-        types: ['screen'],
-        thumbnailSize: { width: maxPhysW, height: maxPhysH },
-      });
+      let capturedMap = null;
+      if (screenCapture && typeof screenCapture.captureDisplays === 'function') {
+        capturedMap = await screenCapture.captureDisplays(displays);
+      } else {
+        const maxPhysW = Math.max(1, ...displays.map((d) => Math.round((d.size.width || d.bounds.width) * (d.scaleFactor || 1))));
+        const maxPhysH = Math.max(1, ...displays.map((d) => Math.round((d.size.height || d.bounds.height) * (d.scaleFactor || 1))));
+        const sources = await desktopCapturer.getSources({
+          types: ['screen'],
+          thumbnailSize: { width: maxPhysW, height: maxPhysH },
+        });
+        if (!Array.isArray(sources) || sources.length === 0) {
+          throw new Error('拿不到屏幕画面（可能被系统禁止截屏）');
+        }
+        capturedMap = new Map();
+        for (let i = 0; i < displays.length; i++) {
+          const disp = displays[i];
+          const src = sources.find((s) => String(s.display_id) === String(disp.id)) || sources[i] || sources[0];
+          if (!src || !src.thumbnail || src.thumbnail.isEmpty()) {
+            throw new Error('拿不到屏幕画面（可能被系统禁止截屏）');
+          }
+          capturedMap.set(disp.id, { display: disp, image: src.thumbnail });
+        }
+      }
 
       // 异步抓屏期间若会话已被取消（如 Esc / before-quit / 其它快捷键），直接安全中止
       if (activeSession !== session || session.cancelled) return false;
 
-      if (!Array.isArray(sources) || sources.length === 0) {
-        throw new Error('拿不到屏幕画面（可能被系统禁止截屏）');
-      }
-
-      for (let i = 0; i < displays.length; i++) {
-        const disp = displays[i];
-        const src = sources.find((s) => String(s.display_id) === String(disp.id)) || sources[i] || sources[0];
-        if (!src || !src.thumbnail || src.thumbnail.isEmpty()) {
+      for (const disp of displays) {
+        const cap = capturedMap && capturedMap.get(disp.id);
+        if (!cap || !cap.image || (typeof cap.image.isEmpty === 'function' && cap.image.isEmpty())) {
           throw new Error('拿不到屏幕画面（可能被系统禁止截屏）');
         }
-        session.captures.set(disp.id, { display: disp, image: src.thumbnail });
+        session.captures.set(disp.id, { display: disp, image: cap.image });
       }
 
       for (const disp of displays) {
@@ -162,6 +176,7 @@ function createSnipManager({
 
         win.webContents.on('did-finish-load', () => {
           if (activeSession !== session || session.cancelled || win.isDestroyed()) return;
+          const uiTheme = typeof getUiTheme === 'function' ? getUiTheme() : 'simple';
           win.webContents.send('snip-init', {
             displayId: disp.id,
             displayBounds: { ...disp.bounds },
@@ -169,6 +184,7 @@ function createSnipManager({
             imageDataURL: cap.image.toDataURL(),
             imageSize: cap.image.getSize(),
             windows: localWindows,
+            uiTheme,
           });
         });
 
@@ -345,11 +361,22 @@ function createSnipManager({
     return false;
   }
 
+  function setTheme(theme) {
+    if (!activeSession || activeSession.cancelled) return;
+    const normalized = theme === 'glass' ? 'glass' : 'simple';
+    for (const entry of activeSession.windows.values()) {
+      if (entry && entry.win && !entry.win.isDestroyed()) {
+        try { entry.win.webContents.send('ui-theme-updated', { theme: normalized }); } catch { /* 忽略 */ }
+      }
+    }
+  }
+
   return {
     start,
     cancel,
     isActive,
     isOwnWindow,
+    setTheme,
     handleReady,
     handleHoverDisplay,
     handleLockDisplay,

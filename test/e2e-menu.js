@@ -30,6 +30,7 @@ app.whenReady().then(async () => {
   ipcMain.on('menu-size', onMenuSize);
 
   check('菜单有「设置截图保存位置」行', await js('!!document.querySelector(\'[data-action="set-shots-dir"]\')'));
+  check('菜单有「界面主题」切换行', await js('!!document.querySelector(\'[data-action="toggle-ui-theme"]\')'));
   check('该行紧挨「打开截图文件夹」之前', await js(`(function(){
     const set = document.querySelector('[data-action="set-shots-dir"]');
     const open = document.querySelector('[data-action="open-shots"]');
@@ -39,12 +40,13 @@ app.whenReady().then(async () => {
   // 喂一份状态,含当前截图文件夹名。首次保持可见,确保建立一份尺寸基线。
   w.show();
   wc.send('menu-state', {
-    autostart: false, follow: true,
+    autostart: false, follow: true, uiTheme: 'simple',
     annotateKey: 'Ctrl+Alt+A', quitKey: 'Ctrl+Alt+Q', shotsName: 'MyShots',
   });
   await sleep(150);
   check('首次打开会报告菜单尺寸', sizeReports >= 1);
   check('显示当前截图文件夹名', (await js('document.getElementById("sc-shots").textContent')) === 'MyShots');
+  check('简洁风主题状态与样式已生效', await js('document.body.dataset.theme === "simple" && document.getElementById("sc-theme").textContent === "简洁风"'));
   check('跟随滚动勾选态已渲染', await js('document.getElementById("row-follow").classList.contains("on")'));
   check('开机自启未勾选', await js('!document.getElementById("row-autostart").classList.contains("on")'));
 
@@ -52,11 +54,19 @@ app.whenReady().then(async () => {
   const firstSizeReports = sizeReports;
   w.hide();
   wc.send('menu-state', {
-    autostart: true, follow: false,
+    autostart: true, follow: false, uiTheme: 'glass',
     annotateKey: 'Ctrl+Alt+A', quitKey: 'Ctrl+Alt+Q', shotsName: 'MyShots2',
   });
   await sleep(250);
   check('隐藏后第二次打开仍会报告菜单尺寸', sizeReports > firstSizeReports);
+  check('切回液态玻璃主题后标签同步更新', await js('document.body.dataset.theme === "glass" && document.getElementById("sc-theme").textContent === "液态玻璃"'));
+
+  // 切回简洁风并核验圆角卡片仍无透明外边距与外伸阴影
+  wc.send('menu-state', {
+    autostart: true, follow: false, uiTheme: 'simple',
+    annotateKey: 'Ctrl+Alt+A', quitKey: 'Ctrl+Alt+Q', shotsName: 'MyShots2',
+  });
+  await sleep(80);
 
   const surface = await js(`(function(){
     const bodyStyle = getComputedStyle(document.body);
@@ -93,6 +103,10 @@ app.whenReady().then(async () => {
   await js('document.querySelector(\'[data-action="set-shots-dir"]\').click(); true;');
   await sleep(60);
   check('点击派发 tray-action:set-shots-dir', await js('JSON.stringify(window.__sent)===JSON.stringify(["tray-action","set-shots-dir"])'));
+
+  await js('window.__sent=null; document.querySelector(\'[data-action="toggle-ui-theme"]\').click(); true;');
+  await sleep(40);
+  check('点击界面主题派发 tray-action:toggle-ui-theme', await js('JSON.stringify(window.__sent)===JSON.stringify(["tray-action","toggle-ui-theme"])'));
 
   ipcMain.removeListener('menu-size', onMenuSize);
   logf(fails === 0 ? 'ALL PASS' : fails + ' FAILED');

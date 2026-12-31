@@ -110,6 +110,38 @@ app.whenReady().then(async () => {
   })()`);
   check('More opens the compact secondary controls', moreWorks);
 
+  // 验证简洁风主题热切换与 560px/320px 响应式适配及 tool-ink 对齐
+  w.webContents.send('ui-theme-updated', { theme: 'simple' });
+  await sleep(160);
+  const simple560 = await inspectAt(w, 560);
+  const simpleVisual = await w.webContents.executeJavaScript(`(() => {
+    const tb = document.getElementById('toolbar');
+    const done = document.getElementById('done');
+    const ink = document.getElementById('tool-ink');
+    const act = document.querySelector('#toolbar [data-tool].active');
+    const ir = ink.getBoundingClientRect();
+    const ar = act ? act.getBoundingClientRect() : null;
+    return {
+      theme: document.body.dataset.theme,
+      tbBg: getComputedStyle(tb).backgroundColor,
+      tbBackdrop: getComputedStyle(tb).backdropFilter,
+      doneBg: getComputedStyle(done).backgroundColor,
+      inkDelta: ar ? Math.round(Math.abs(ir.left - ar.left)) : 99,
+    };
+  })()`);
+  check('simple theme renders flat white toolbar, green done button, aligned tool-ink, and fits 560px',
+    simpleVisual.theme === 'simple'
+    && simpleVisual.tbBg === 'rgb(255, 255, 255)'
+    && simpleVisual.tbBackdrop === 'none'
+    && simpleVisual.doneBg === 'rgb(22, 163, 74)'
+    && simpleVisual.inkDelta <= 3
+    && simple560.fits && simple560.doneSingleLine && simple560.subFits,
+    JSON.stringify({ simpleVisual, simple560 }));
+  const simple320 = await inspectAt(w, 320);
+  check('simple theme stays inside 320px tiny viewport with horizontal done button',
+    simple320.fits && simple320.doneSingleLine && simple320.subFits,
+    JSON.stringify(simple320));
+
   console.log(fails === 0 ? 'ALL PASS' : fails + ' FAILED');
   app.exit(fails === 0 ? 0 : 1);
 }).catch((error) => {

@@ -110,6 +110,7 @@ app.whenReady().then(async () => {
       scaleFactor: 1,
       imageDataURL: testScreenImg.toDataURL(),
       imageSize: { width: 600, height: 400 },
+      uiTheme: 'simple',
       windows: [
         { x: 60, y: 50, width: 200, height: 140 },
         { x: 0, y: 0, width: 600, height: 400 },
@@ -162,6 +163,33 @@ app.whenReady().then(async () => {
       && selectedDbg.selection.x === 61
       && selectedDbg.selection.y === 60,
       JSON.stringify(selectedDbg));
+
+    // 校验改版后的截图操作栏：顺序 [pin, save, cancel, copy]、贴图与保存仅留图标无文字、复制最右绿色按钮及主题热切换
+    const barCheck = await sjs(`(() => {
+      const bar = document.getElementById('action-bar');
+      const btns = Array.from(bar.querySelectorAll('button[data-action]'));
+      const order = btns.map((b) => b.dataset.action);
+      const pinText = bar.querySelector('[data-action="pin"]').textContent.trim();
+      const saveText = bar.querySelector('[data-action="save"]').textContent.trim();
+      const copyBtn = bar.querySelector('[data-action="copy"]');
+      const copyText = copyBtn.textContent.trim();
+      const copyBg = getComputedStyle(copyBtn).backgroundColor;
+      const barBgSimple = getComputedStyle(bar).backgroundColor;
+      return { order, pinText, saveText, copyText, copyBg, barBgSimple, theme: document.body.dataset.theme };
+    })()`);
+    check('截图操作栏顺序为 [贴图, 保存, 取消, 复制]，贴图/保存无文字标签且复制最右绿色',
+      JSON.stringify(barCheck.order) === JSON.stringify(['pin', 'save', 'cancel', 'copy'])
+      && barCheck.pinText === '' && barCheck.saveText === ''
+      && barCheck.copyText === '复制' && barCheck.copyBg === 'rgb(22, 163, 74)'
+      && barCheck.theme === 'simple' && barCheck.barBgSimple === 'rgb(255, 255, 255)',
+      JSON.stringify(barCheck));
+
+    snipTestWin.webContents.send('ui-theme-updated', { theme: 'glass' });
+    await sleep(50);
+    const barGlass = await sjs(`({ theme: document.body.dataset.theme, bg: getComputedStyle(document.getElementById('action-bar')).backgroundColor })`);
+    check('截图操作栏支持 ui-theme-updated 实时热切换液态玻璃主题',
+      barGlass.theme === 'glass' && barGlass.bg !== 'rgb(255, 255, 255)',
+      JSON.stringify(barGlass));
 
     // 右键撤销选区回 idle 并通知解锁
     const afterRightClick = await sjs(`(() => {

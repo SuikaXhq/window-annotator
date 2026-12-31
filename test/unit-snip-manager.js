@@ -26,7 +26,7 @@ function makeFakeImage(width, height, label = 'img') {
   };
 }
 
-function makeEnv({ displays, captureImpl, winList = [] } = {}) {
+function makeEnv({ displays, captureImpl, screenCapture, getUiTheme, winList = [] } = {}) {
   const createdWins = [];
   let hwndSeq = 1000n;
   class FakeBrowserWindow extends EventEmitter {
@@ -113,6 +113,7 @@ function makeEnv({ displays, captureImpl, winList = [] } = {}) {
     BrowserWindow: FakeBrowserWindow,
     screen,
     desktopCapturer,
+    screenCapture,
     clipboard,
     win32,
     shotGeom,
@@ -123,6 +124,7 @@ function makeEnv({ displays, captureImpl, winList = [] } = {}) {
     notifySavedShot: (file, region) => notices.push(['saved', file, region]),
     notify: (opts) => { notices.push(['notify', opts]); return { show() {} }; },
     getWindowFilterHwnds: () => ({ excludeHwnds: [999n], includeHwnds: [888n] }),
+    getUiTheme,
   });
 
   return {
@@ -268,6 +270,32 @@ function makeEnv({ displays, captureImpl, winList = [] } = {}) {
     assert.strictEqual(env.mgr.isActive(), false);
     assert.strictEqual(env.createdWins.length, 0);
     assert.ok(env.notices.some((it) => it[0] === 'notify' && /截屏/.test(it[1].body)));
+  });
+
+  // 6) 注入 screenCapture 优先接管抓屏，并透传 uiTheme 与热广播 setTheme
+  await check('注入 screenCapture 接管抓屏，snip-init 携带 uiTheme 且 setTheme 实时广播', async () => {
+    let scCalls = 0;
+    const env = makeEnv({
+      getUiTheme: () => 'simple',
+      screenCapture: {
+        async captureDisplays(displays) {
+          scCalls++;
+          const m = new Map();
+          for (const d of displays) m.set(d.id, { display: d, image: makeFakeImage(1280, 720, 'gdi_' + d.id) });
+          return m;
+        },
+      },
+    });
+    await env.mgr.start();
+    assert.strictEqual(scCalls, 1);
+    assert.strictEqual(env.getCaptureCalls(), 0);
+    env.createdWins.forEach((w) => w.webContents.emit('did-finish-load'));
+    const init1 = env.createdWins[0].sent.find((s) => s[0] === 'snip-init');
+    assert.strictEqual(init1[1].uiTheme, 'simple');
+
+    env.mgr.setTheme('glass');
+    assert.ok(env.createdWins.every((w) => w.sent.some((s) => s[0] === 'ui-theme-updated' && s[1].theme === 'glass')));
+    env.mgr.cancel();
   });
 
   console.log(fails === 0 ? `ALL PASS (${n})` : `${fails}/${n} FAILED`);

@@ -73,6 +73,7 @@ app.whenReady().then(async () => {
     const initState = await js(`(() => ({
       drawStyle,
       eraserMode,
+      uiTheme: document.body.dataset.theme || '',
       subVisible: document.getElementById('sub-toolbar').classList.contains('visible'),
       widthsShown: document.getElementById('sub-widths').classList.contains('show'),
       colorsShown: document.getElementById('sub-colors').classList.contains('show'),
@@ -87,11 +88,22 @@ app.whenReady().then(async () => {
         return !!(s && c && (s.compareDocumentPosition(c) & Node.DOCUMENT_POSITION_FOLLOWING));
       })(),
     }))()`);
-    check('新装默认 clean/object、pen 仅按需显示粗细+颜色、step 已并入主栏、颜色迁入副栏',
-      initState.drawStyle === 'clean' && initState.eraserMode === 'object'
+    check('新装默认 clean/object/simple、pen 仅按需显示粗细+颜色、step 已并入主栏、颜色迁入副栏',
+      initState.drawStyle === 'clean' && initState.eraserMode === 'object' && initState.uiTheme === 'simple'
       && initState.subVisible && initState.widthsShown && initState.colorsShown && !initState.styleShown
       && initState.stepInMainOrMore && initState.colorsInSub, JSON.stringify(initState));
     check('初始 undo 与 redo 均处于禁用态，且 #stamps 图层位于 #canvas 之下', initState.undoDisabled && initState.redoDisabled && initState.stampsBeforeCanvas);
+
+    // 1a) 主题切换持久化与热广播至活跃白板
+    main.setUiTheme('glass');
+    await sleep(80);
+    const afterGlass = await js('document.body.dataset.theme');
+    main.setUiTheme('simple');
+    await sleep(80);
+    const afterSimple = await js('document.body.dataset.theme');
+    check('setUiTheme 持久化并实时热广播至活跃白板（simple <-> glass）',
+      afterGlass === 'glass' && afterSimple === 'simple' && settings.get('uiTheme') === 'simple',
+      JSON.stringify({ afterGlass, afterSimple, stored: settings.get('uiTheme') }));
 
     // 1b) 线条（箭头/直线）与形状（方框/椭圆）悬停展开菜单 & 副栏按需显隐验证
     const uxCheck = await js(`(() => {
