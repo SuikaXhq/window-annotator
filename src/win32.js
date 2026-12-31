@@ -3,6 +3,7 @@
 const koffi = require('koffi');
 
 const user32 = koffi.load('user32.dll');
+const gdi32 = koffi.load('gdi32.dll');
 const kernel32 = koffi.load('kernel32.dll');
 const dwmapi = koffi.load('dwmapi.dll');
 
@@ -22,6 +23,15 @@ const GetWindowTextW = user32.func('int GetWindowTextW(int64 hwnd, void *buf, in
 const GetWindowThreadProcessId = user32.func('uint32 GetWindowThreadProcessId(int64 hwnd, _Out_ U32BOX *pid)');
 const SetForegroundWindow = user32.func('bool SetForegroundWindow(int64 hwnd)');
 const ShowWindow = user32.func('bool ShowWindow(int64 hwnd, int nCmdShow)');
+const GetDC = user32.func('int64 GetDC(int64 hwnd)');
+const ReleaseDC = user32.func('int ReleaseDC(int64 hwnd, int64 hdc)');
+const CreateCompatibleDC = gdi32.func('int64 CreateCompatibleDC(int64 hdc)');
+const CreateCompatibleBitmap = gdi32.func('int64 CreateCompatibleBitmap(int64 hdc, int w, int h)');
+const SelectObject = gdi32.func('int64 SelectObject(int64 hdc, int64 hobj)');
+const BitBlt = gdi32.func('bool BitBlt(int64 hdcDest, int xDest, int yDest, int w, int h, int64 hdcSrc, int xSrc, int ySrc, uint32 rop)');
+const GetDIBits = gdi32.func('int GetDIBits(int64 hdc, int64 hbmp, uint32 start, uint32 cLines, void *lpvBits, void *lpbmi, uint32 usage)');
+const DeleteObject = gdi32.func('bool DeleteObject(int64 hobj)');
+const DeleteDC = gdi32.func('bool DeleteDC(int64 hdc)');
 const OpenProcess = kernel32.func('int64 OpenProcess(uint32 access, bool inherit, uint32 pid)');
 const CloseHandle = kernel32.func('bool CloseHandle(int64 h)');
 const QueryFullProcessImageNameW = kernel32.func('bool QueryFullProcessImageNameW(int64 h, uint32 flags, void *buf, _Inout_ U32BOX *size)');
@@ -247,11 +257,87 @@ function enumVisibleWindows({ excludeHwnds = [], includeHwnds = [] } = {}) {
   return out;
 }
 
+const SRCCOPY = 0x00CC0020;
+const CAPTUREBLT = 0x40000000;
+const DIB_RGB_COLORS = 0;
+
+// 使用原生 Win32 GDI BitBlt 抓取指定物理虚拟桌面矩形的 32-bit top-down BGRA 像素缓冲。
+// 绕开 Chromium DXGI Desktop Duplication 超时/Duplication failed，同时带 CAPTUREBLT 包含透明分层浮层。
+function captureScreenBitmap(physX, physY, physW, physH) {
+  const x = Math.round(physX);
+  const y = Math.round(physY);
+  const w = Math.round(physW);
+  const h = Math.round(physH);
+  if (!Number.isFinite(x) || !Number.isFinite(y) || !Number.isFinite(w) || !Number.isFinite(h) || w <= 0 || h <= 0) {
+    return null;
+  }
+
+  let screenDC = 0;
+  let memDC = 0;
+  let hBmp = 0;
+  let prevObj = 0;
+  try {
+    screenDC = GetDC(0);
+    if (!screenDC || BigInt(screenDC) === 0n) throw new Error('GetDC(0) failed');
+
+    memDC = CreateCompatibleDC(screenDC);
+    if (!memDC || BigInt(memDC) === 0n) throw new Error('CreateCompatibleDC failed');
+
+    hBmp = CreateCompatibleBitmap(screenDC, w, h);
+    if (!hBmp || BigInt(hBmp) === 0n) throw new Error('CreateCompatibleBitmap failed');
+
+    prevObj = SelectObject(memDC, hBmp);
+    if (!prevObj || BigInt(prevObj) === 0n) throw new Error('SelectObject failed');
+
+    // CAPTUREBLT 确保捕获 WS_EX_LAYERED 透明标注浮层；若个别驱动拒绝该标志则回退纯 SRCCOPY。
+    let ok = BitBlt(memDC, 0, 0, w, h, screenDC, x, y, (SRCCOPY | CAPTUREBLT) >>> 0);
+    if (!ok) ok = BitBlt(memDC, 0, 0, w, h, screenDC, x, y, SRCCOPY);
+    if (!ok) throw new Error('BitBlt failed');
+
+    // 按 Win32 规范先将位图从 DC 解除选中再调用 GetDIBits
+    SelectObject(memDC, prevObj);
+    prevObj = 0;
+
+    // 构造 40 字节 BITMAPINFOHEADER（biHeight 为负表示自顶向下扫描，直接匹配 Electron nativeImage.createFromBitmap）
+    const bmi = Buffer.alloc(44);
+    bmi.writeUInt32LE(40, 0);    // biSize
+    bmi.writeInt32LE(w, 4);      // biWidth
+    bmi.writeInt32LE(-h, 8);     // biHeight (top-down)
+    bmi.writeUInt16LE(1, 12);    // biPlanes
+    bmi.writeUInt16LE(32, 14);   // biBitCount (BGRA)
+    bmi.writeUInt32LE(0, 16);    // biCompression = BI_RGB
+
+    const pixelBuf = Buffer.allocUnsafe(w * h * 4);
+    const lines = GetDIBits(memDC, hBmp, 0, h, pixelBuf, bmi, DIB_RGB_COLORS);
+    if (!lines || lines <= 0) throw new Error('GetDIBits failed');
+
+    // GDI BitBlt 生成的 32-bit DIB 常将 Alpha 字节留为 0x00，需强制置 0xFF 防止 nativeImage 渲染为全透明。
+    for (let i = 3, len = pixelBuf.length; i < len; i += 4) {
+      pixelBuf[i] = 255;
+    }
+
+    return { buffer: pixelBuf, width: w, height: h };
+  } finally {
+    if (memDC && BigInt(memDC) !== 0n && prevObj && BigInt(prevObj) !== 0n) {
+      try { SelectObject(memDC, prevObj); } catch { /* 忽略 */ }
+    }
+    if (hBmp && BigInt(hBmp) !== 0n) {
+      try { DeleteObject(hBmp); } catch { /* 忽略 */ }
+    }
+    if (memDC && BigInt(memDC) !== 0n) {
+      try { DeleteDC(memDC); } catch { /* 忽略 */ }
+    }
+    if (screenDC && BigInt(screenDC) !== 0n) {
+      try { ReleaseDC(0, screenDC); } catch { /* 忽略 */ }
+    }
+  }
+}
+
 // 注:曾用 WH_MOUSE_LL 低级鼠标钩子截滚轮来"估算"目标滚动量,但外挂读不到目标内部真实滚动,
 // 估算常对不齐甚至乱动(用户实测确认)。现改由 src/scroll-uia.js 走系统无障碍读"真实滚动百分比",
 // 全局滚轮钩子已废弃移除,少挂一个系统级 hook,后台更轻。
 
 module.exports = {
   getForegroundWindow, getWindowState, getWindowInfo, setForegroundWindow,
-  restoreAndFocusWindow, enumVisibleWindows, enumTopWindows, hkey, same,
+  restoreAndFocusWindow, enumVisibleWindows, enumTopWindows, captureScreenBitmap, hkey, same,
 };
