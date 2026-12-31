@@ -58,7 +58,7 @@
 - 依赖：`electron-builder` 加入 `devDependencies`；
 - 打包白名单仅包含运行时必需文件：`main.js`、`package.json`、`src/**/*`、`overlay/**/*`、`snip/**/*`、`history/**/*`、`settings/**/*`、`tray-menu/**/*`、`assets/**/*`、`node_modules/**/*`（显式排除 `test/**`、`docs/**`、`data/**`、`scripts/**`、非 `win32_x64` 的 `koffi` 预编译二进制、`.github/**`、`dist/**`）；
 - 输出目录 `dist/` 加入 `.gitignore`；
-- 新增 `.github/workflows/release.yml`：支持推送 `v*` 标签或手动 `workflow_dispatch`，在 `windows-latest` 执行纯 Node 单测 → `npm run dist:win` → 上传 NSIS 与 Portable `.exe` 及 `SHA256SUMS.txt` 至 GitHub Release。
+- 新增 `.github/workflows/release.yml`：支持推送 `v*` 标签或手动 `workflow_dispatch`，在 `windows-latest` 执行纯 Node 单测 → `npx electron-builder --win nsis portable --publish never`（避开 Electron 43 无 `postinstall` 导致的 `electronDist` 缺失与隐式 tag 发布）→ 上传 NSIS 与 Portable `.exe` 及 `SHA256SUMS.txt` 至 GitHub Release。
 
 ---
 
