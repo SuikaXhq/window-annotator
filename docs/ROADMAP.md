@@ -105,3 +105,27 @@
   2. **截图选区操作栏改版**（`snip/snip.{html,css,js}`）：按钮调整为 `[贴图图标] [保存图标] | [× 取消] [复制（最右绿色主按钮）]`，贴图与保存仅留图标不加文字标签。
   3. **Win32 GDI 双引擎抓屏**（`src/win32.js`、`src/screen-capture.js`、`src/snip-manager.js`、`main.js`）：基于 `koffi` 实现原生 Win32 GDI `BitBlt(SRCCOPY | CAPTUREBLT)` + `GetDIBits` top-down BGRA 抓屏（自动 Alpha 归一化与严格句柄释放），Windows 正式运行态优先走 GDI 规避 Chromium DXGI `Duplication failed`，失败自动回退 `desktopCapturer`。
 - **详细设计文档**：[2026-12-31-ui-theme-snip-bar-gdi-capture-design.md](superpowers/specs/2026-12-31-ui-theme-snip-bar-gdi-capture-design.md)
+
+---
+
+### 交互细节优化：托盘双击开历史库与画布右键菜单分组（已完成）
+
+- **核心交付**：
+  1. **托盘双击直开历史画布库**（`src/tray-menu-window.js`、`main.js`）：新增 `createTrayClickHandler` 协调托盘单击（240ms 防抖弹菜单）、双击（取消挂起菜单并直接打开历史画布库，抑制尾随 `click`）与右键（立即弹菜单），同步更新托盘 Tooltip 提示。
+  2. **画布右键菜单分组与快捷键**（`src/pin-manager.js`、`overlay/board-shell.js`）：白板与图片贴图右键菜单将「复制图片到剪贴板（`Ctrl+C`）」与「保存图片到文件夹（`Ctrl+S`）」独立成组并标明快捷键；渲染层在查看态与涂鸦态（非文本编辑时）均支持 `Ctrl+C` / `Ctrl+S` 直接离屏高清复制与保存 PNG。
+
+---
+
+## 需求池（待规划）
+
+### macOS 平台适配（计划中）
+
+- **可行性评估**：当前约 80%+ 核心代码（共享绘图引擎 `overlay/*`、独立白板与图片贴图、截图选区交互、历史画布库、分片存储、快捷键与主题切换、双引擎抓屏 `desktopCapturer` 路径）本身已是跨平台纯 Electron + Vanilla JS。
+- **需适配范围**：
+  1. 抽离平台适配层（`src/platform/`），替换 Windows 专有的 `src/win32.js`（可用轻量 Swift 辅助工具调 `CGWindowListCopyWindowInfo` / `NSWorkspace`）与 `src/scroll-uia.js` + `src/scroll-reader.ps1`（可用 `AXUIElement` 读 `AXScrollBar`）。
+  2. 适配 macOS 体验与系统权限：Screen Recording / Accessibility 权限引导、`app.dock.hide()`、跨全屏 Space 悬浮（`setVisibleOnAllWorkspaces`）、默认热键切至 `Command+Option+xxx`。
+  3. 打包与发布：利用 GitHub Actions `macos-latest` 自动构建 `.dmg` / `.zip`。
+- **推荐分阶段路线**：
+  - **阶段 1（MVP）**：空窗口追踪兜底 + `desktopCapturer`，先跑通白板、区域截图、剪贴板贴图、绘图引擎与历史库并产出首版 `.dmg`；
+  - **阶段 2**：引入轻量 Swift 辅助工具补齐窗口吸附、窗口跟随标注与在线窗口唤醒；
+  - **阶段 3**：按需接入 `AXUIElement` 滚动跟随。

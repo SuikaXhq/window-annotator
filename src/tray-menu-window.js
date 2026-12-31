@@ -114,4 +114,55 @@ function createWarmMenuSurface({ win } = {}) {
   };
 }
 
-module.exports = { trayMenuWindowOptions, createMenuBlurGuard, createMenuPresenter, createWarmMenuSurface };
+// 协调托盘左键单击（延迟弹菜单）、左键双击（取消延迟菜单并直开历史画布库）与右键单击（立即弹菜单），
+// 避免 Windows 双击时先触发单击弹窗抢焦点，并抑制双击紧随的尾随 click。
+function createTrayClickHandler({
+  now = Date.now,
+  schedule = setTimeout,
+  cancel = clearTimeout,
+  delayMs = 240,
+  onSingleClick,
+  onDoubleClick,
+  onRightClick,
+} = {}) {
+  let clickTimer = null;
+  let suppressClickUntil = 0;
+
+  function clearPending() {
+    if (clickTimer !== null) {
+      cancel(clickTimer);
+      clickTimer = null;
+    }
+  }
+
+  return {
+    handleClick() {
+      if (now() < suppressClickUntil) return;
+      clearPending();
+      clickTimer = schedule(() => {
+        clickTimer = null;
+        if (typeof onSingleClick === 'function') onSingleClick();
+      }, delayMs);
+    },
+    handleDoubleClick() {
+      clearPending();
+      suppressClickUntil = now() + delayMs;
+      if (typeof onDoubleClick === 'function') onDoubleClick();
+    },
+    handleRightClick() {
+      clearPending();
+      if (typeof onRightClick === 'function') onRightClick();
+    },
+    dispose() {
+      clearPending();
+    },
+  };
+}
+
+module.exports = {
+  trayMenuWindowOptions,
+  createMenuBlurGuard,
+  createMenuPresenter,
+  createWarmMenuSurface,
+  createTrayClickHandler,
+};

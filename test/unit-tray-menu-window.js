@@ -126,5 +126,57 @@ if (typeof api.createWarmMenuSurface === 'function') {
     minIdx !== -1 && minIdx < bndIdx && shrinkCalls.filter((c) => c[0] === 'minSize').length === 2);
 }
 
+// 托盘单击（延迟弹菜单）与双击（立即取消菜单并打开历史画布库）防冲突测试
+check('tray menu exposes click/double-click coordinator', typeof api.createTrayClickHandler === 'function');
+if (typeof api.createTrayClickHandler === 'function') {
+  let tNow = 0;
+  let seq = 1;
+  const jobs = new Map();
+  const events = [];
+  const handler = api.createTrayClickHandler({
+    now: () => tNow,
+    schedule: (fn, delay) => { const id = seq++; jobs.set(id, { fn, due: tNow + delay }); return id; },
+    cancel: (id) => jobs.delete(id),
+    delayMs: 240,
+    onSingleClick: () => events.push('single'),
+    onDoubleClick: () => events.push('double'),
+    onRightClick: () => events.push('right'),
+  });
+  const advance = (ms) => {
+    tNow += ms;
+    for (const [id, job] of [...jobs.entries()]) {
+      if (job.due <= tNow) {
+        jobs.delete(id);
+        job.fn();
+      }
+    }
+  };
+
+  handler.handleClick();
+  check('single click waits briefly before opening menu', events.length === 0);
+  advance(240);
+  check('single click fires menu after delay when no double-click follows', events.join(',') === 'single');
+
+  events.length = 0;
+  handler.handleClick();
+  advance(100);
+  handler.handleDoubleClick();
+  // 模拟 Windows 双击时可能紧跟的第二次 click 事件
+  handler.handleClick();
+  advance(300);
+  check('double-click cancels pending menu and suppresses trailing click', events.join(',') === 'double');
+
+  events.length = 0;
+  advance(300);
+  handler.handleRightClick();
+  check('right-click opens menu immediately without delay', events.join(',') === 'right');
+
+  events.length = 0;
+  handler.handleClick();
+  handler.dispose();
+  advance(300);
+  check('dispose cancels pending single-click timer', events.length === 0);
+}
+
 console.log(fails === 0 ? 'ALL PASS' : fails + ' FAILED');
 process.exit(fails === 0 ? 0 : 1);

@@ -958,7 +958,7 @@ function syncHotkeyBindings() {
     visibilityKey: hotkeys.getActiveKey('visibility'),
   };
   if (tray) {
-    tray.setToolTip(`Window Annotator — 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 白板:${fmtKey(trayKeys.newBoardKey)} · 历史:${fmtKey(trayKeys.historyKey)}`);
+    tray.setToolTip(`Window Annotator — 双击打开历史 · 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 白板:${fmtKey(trayKeys.newBoardKey)} · 历史:${fmtKey(trayKeys.historyKey)}`);
   }
   const annotateDisplay = fmtKey(trayKeys.annotateKey);
   for (const o of overlays.values()) {
@@ -1189,14 +1189,31 @@ ipcMain.on('tray-action', (e, action) => {
   // 'close'(按 Esc):已经 hide,别的什么都不做
 });
 
+let trayClickHandler = null;
+
+function hideTrayMenu() {
+  if (menuPresenter) menuPresenter.closeRequested();
+  if (menuWin && !menuWin.isDestroyed() && menuSurface) menuSurface.close();
+}
+
 function createTray(keys) {
   trayKeys = { ...trayKeys, ...keys };
   const icon = nativeImage.createFromPath(path.join(__dirname, 'assets', 'icon.png'));
   tray = new Tray(icon);
-  tray.setToolTip(`Window Annotator — 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 白板:${fmtKey(trayKeys.newBoardKey)} · 历史:${fmtKey(trayKeys.historyKey)}`);
+  tray.setToolTip(`Window Annotator — 双击打开历史 · 截图:${fmtKey(trayKeys.regionShotKey)} · 贴图:${fmtKey(trayKeys.pastePinKey)} · 白板:${fmtKey(trayKeys.newBoardKey)} · 历史:${fmtKey(trayKeys.historyKey)}`);
   menuWin = createTrayMenuWindow();
-  tray.on('right-click', showTrayMenu);
-  tray.on('click', showTrayMenu);   // 左键也弹,没有别的主动作,省得找
+  trayClickHandler = trayMenuWindow.createTrayClickHandler({
+    onSingleClick: showTrayMenu,
+    onRightClick: showTrayMenu,
+    onDoubleClick: () => {
+      hideTrayMenu();
+      if (snipManager.isActive()) snipManager.cancel();
+      historyManager.openWindow();
+    },
+  });
+  tray.on('right-click', () => trayClickHandler.handleRightClick());
+  tray.on('click', () => trayClickHandler.handleClick());
+  tray.on('double-click', () => trayClickHandler.handleDoubleClick());
 }
 
 function updateLabel() {
@@ -1287,7 +1304,11 @@ if (!process.env.WA_TEST && !app.requestSingleInstanceLock()) {
 }
 
 app.on('before-quit', (e) => { snipManager.cancel(); pinManager.handleBeforeQuit(e, () => app.quit()); });
-app.on('will-quit', () => { hotkeys.unregisterAll(); scrollUia.stop(); });
+app.on('will-quit', () => {
+  if (trayClickHandler) { trayClickHandler.dispose(); trayClickHandler = null; }
+  hotkeys.unregisterAll();
+  scrollUia.stop();
+});
 app.on('window-all-closed', () => {}); // 没有覆盖层时也保持后台驻留
 
 module.exports = {

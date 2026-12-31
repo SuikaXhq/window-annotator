@@ -160,6 +160,64 @@ app.whenReady().then(async () => {
     check('缩小态离屏高清导出写入剪贴板且分辨率不受 0.5x 窗口缩放变糊', !clipImg.isEmpty() && clipImg.getSize().width >= 720, JSON.stringify(clipImg.getSize()));
     check('离屏导出保存 WB_*.png 文件且尺寸高清', !!exportedImg && !exportedImg.isEmpty() && exportedImg.getSize().width >= 720);
 
+    // 7b) 验证右键菜单分隔分组与 Ctrl+C / Ctrl+S 快捷键
+    const { Menu } = require('electron');
+    const origBuildMenu = Menu.buildFromTemplate.bind(Menu);
+    let capturedTpl = null;
+    Menu.buildFromTemplate = (tpl) => {
+      capturedTpl = tpl;
+      return { popup() {} };
+    };
+    main.pinManager.showContextMenu(b1);
+    Menu.buildFromTemplate = origBuildMenu;
+    const menuSummary = (capturedTpl || []).map((it) => (it.type === 'separator' ? '---' : `${it.label}${it.accelerator ? `(${it.accelerator})` : ''}`));
+    const copyIdx = capturedTpl ? capturedTpl.findIndex((it) => it.label === '复制图片到剪贴板') : -1;
+    const saveIdx = capturedTpl ? capturedTpl.findIndex((it) => it.label === '保存图片到文件夹') : -1;
+    check('画布右键菜单将复制/保存独立分组并标注 Ctrl+C / Ctrl+S',
+      copyIdx > 0 && saveIdx === copyIdx + 1
+      && capturedTpl[copyIdx - 1].type === 'separator'
+      && capturedTpl[saveIdx + 1].type === 'separator'
+      && capturedTpl[copyIdx].accelerator === 'Ctrl+C'
+      && capturedTpl[saveIdx].accelerator === 'Ctrl+S',
+      JSON.stringify(menuSummary));
+
+    // 查看态按 Ctrl+C 直接复制高清图片到剪贴板；按 Ctrl+S 直接保存 PNG 文件（避开与上一步同秒撞名）
+    clipboard.clear();
+    await sleep(1100);
+    const beforeSaveCount = fs.readdirSync(shotsOut).filter((f) => f.startsWith('WB_') && f.endsWith('.png')).length;
+    await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true })); true;`);
+    await sleep(600);
+    const shortcutClip = clipboard.readImage();
+    await js(`window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true })); true;`);
+    await sleep(600);
+    const afterSaveCount = fs.readdirSync(shotsOut).filter((f) => f.startsWith('WB_') && f.endsWith('.png')).length;
+    check('查看态 Ctrl+C 复制高清图片且 Ctrl+S 保存新 WB_*.png 文件',
+      !shortcutClip.isEmpty() && shortcutClip.getSize().width >= 720 && afterSaveCount === beforeSaveCount + 1,
+      JSON.stringify({ clip: shortcutClip.getSize(), beforeSaveCount, afterSaveCount }));
+
+    // 文本编辑态按 Ctrl+C / Ctrl+S 不应误触发整板图片导出
+    main.pinManager.setMode(b1, 'draw');
+    await sleep(120);
+    clipboard.clear();
+    await js(`(() => {
+      const it = { id: 98, type: 'note', color: 'red', x: 30, y: 30, text: '编辑守卫', rot: 0, size: 19 };
+      addItem(it);
+      const div = document.querySelector('.note[data-id="98"]');
+      editNote(div, it);
+      div.focus();
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 'c', ctrlKey: true, bubbles: true }));
+      window.dispatchEvent(new KeyboardEvent('keydown', { key: 's', ctrlKey: true, bubbles: true }));
+    })()`);
+    await sleep(400);
+    const editGuardSaveCount = fs.readdirSync(shotsOut).filter((f) => f.startsWith('WB_') && f.endsWith('.png')).length;
+    check('文本编辑态按 Ctrl+C / Ctrl+S 不误触发整板导出',
+      clipboard.readImage().isEmpty() && editGuardSaveCount === afterSaveCount,
+      JSON.stringify({ clipEmpty: clipboard.readImage().isEmpty(), editGuardSaveCount, afterSaveCount }));
+    // 删除守卫临时便签并退出涂鸦态，保持后续测试状态一致
+    await js(`(() => { commitEditingNotes(); deleteItem(98); })()`);
+    main.pinManager.setMode(b1, 'view');
+    await sleep(120);
+
     // 还原 100% 缩放 & 透明度调节
     main.pinManager.wheelZoom(b1, { reset: true });
     main.pinManager.wheelOpacity(b1, { delta: -0.2 });

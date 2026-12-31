@@ -390,9 +390,24 @@
         if (!active) return;
         const activeEl = document.activeElement;
         const editing = !!(activeEl && (activeEl.isContentEditable || activeEl.tagName === 'INPUT' || activeEl.tagName === 'TEXTAREA'));
-        if ((e.ctrlKey || e.metaKey) && e.key.toLowerCase() === 'w') {
+        const ctrl = e.ctrlKey || e.metaKey;
+        const keyLow = e.key.toLowerCase();
+        if (ctrl && !e.altKey && !e.shiftKey && keyLow === 'w') {
           e.preventDefault();
           ipc.send('board-close-request');
+          return;
+        }
+        // 非文本编辑态支持直接 Ctrl+C 复制高清图片、Ctrl+S 保存 PNG（与右键菜单快捷键一致）
+        if (ctrl && !e.altKey && !e.shiftKey && !editing && keyLow === 'c') {
+          if (e.repeat) { e.preventDefault(); return; }
+          e.preventDefault();
+          void exportBoard('copy');
+          return;
+        }
+        if (ctrl && !e.altKey && !e.shiftKey && !editing && keyLow === 's') {
+          if (e.repeat) { e.preventDefault(); return; }
+          e.preventDefault();
+          void exportBoard('save');
           return;
         }
         if (e.code === 'Space' && !editing && host.getState().mode === 'draw') {
