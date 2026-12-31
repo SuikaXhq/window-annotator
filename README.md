@@ -9,7 +9,7 @@
 在任意应用窗口上画活标注、随时弹出纯白草稿板、框选截图或把剪贴板钉在桌面涂鸦批注，所有涂鸦无感落盘、随时从历史库找回。
 
 ![平台](https://img.shields.io/badge/平台-Windows%2010%2F11-0e8fd8)
-![版本](https://img.shields.io/badge/版本-v2.0.0-e5484d)
+![版本](https://img.shields.io/badge/版本-v2.0.1-e5484d)
 ![技术](https://img.shields.io/badge/Electron-koffi_FFI-2f9e63)
 ![授权](https://img.shields.io/badge/License-MIT-ee9d2b)
 
@@ -100,11 +100,11 @@
 
 ## 📦 下载安装
 
-### 方式一：直接下载 `.exe`（推荐，v2.0.0）
+### 方式一：直接下载 `.exe`（推荐，v2.0.1）
 
 前往 [GitHub Releases](https://github.com/SuikaXhq/window-annotator/releases) 下载：
-- **`Window-Annotator-Setup-2.0.0.exe`（安装版，推荐）**：支持自定义安装目录、桌面/开始菜单快捷方式、开机自启最稳定，数据保存在 `%APPDATA%\window-annotator\data`，后续升级不丢历史画布与设置。
-- **`Window-Annotator-2.0.0-portable.exe`（绿色免安装便携版）**：单文件拷走即用，数据优先保存在 `.exe` 同目录 `data/` 下（无写权限时自动回退至 `%APPDATA%`）。
+- **`Window-Annotator-Setup-2.0.1.exe`（安装版，推荐）**：支持自定义安装目录、桌面/开始菜单快捷方式、开机自启最稳定，数据保存在 `%APPDATA%\window-annotator\data`，后续升级不丢历史画布与设置。
+- **`Window-Annotator-2.0.1-portable.exe`（绿色免安装便携版）**：单文件拷走即用，数据优先保存在 `.exe` 同目录 `data/` 下（无写权限时自动回退至 `%APPDATA%`）。
 
 ### 方式二：源码运行 / 本地打包
 

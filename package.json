@@ -1,7 +1,7 @@
 {
   "name": "window-annotator",
   "productName": "Window Annotator",
-  "version": "2.0.0",
+  "version": "2.0.1",
   "description": "统一桌面窗口标注、Snipaste 风格截图贴图、悬浮白板与历史画布库",
   "main": "main.js",
   "scripts": {
