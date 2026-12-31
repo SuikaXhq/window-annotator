@@ -46,8 +46,8 @@ Building on the original window-following overlay, all three desktop canvas mode
 - Silent auto-save & thumbnailing: empty boards discard cleanly on close, non-empty boards archive silently into the history library, and open boards automatically restore on next launch.
 
 ### 2. ✂️ Snipaste-Style Multi-Display Capture & Clipboard Pin (`Ctrl+Alt+S` / `Ctrl+Alt+V`)
-- Instant frozen-screen region selector across heterogeneous-DPI displays with Win32 Z-order top-level window snapping, 8-handle/arrow-key fine adjustment, and an 11×11 pixel magnifier with `HEX`/`RGB` color picking (`Shift` to toggle, `C` to copy).
-- One-click post-capture actions: Pin to desktop (`Enter` / double-click), Copy (`Ctrl+C`), or Save PNG (`Ctrl+S`).
+- Native Win32 GDI `BitBlt` screen capture (with automatic `desktopCapturer` fallback) avoids Windows DXGI duplication timeouts across multi-GPU/multi-monitor setups; instant per-display frozen selectors handle heterogeneous DPI, Win32 Z-order window snapping, 8-handle/arrow-key nudging, and an 11×11 pixel magnifier with `HEX`/`RGB` color picking (`Shift` to toggle, `C` to copy).
+- Compact post-capture action bar (`[Pin icon] [Save icon] | [×] [Copy (green)]`): Pin to desktop (`Enter` / double-click), Copy (`Ctrl+C`), or Save PNG (`Ctrl+S`).
 - Clipboard pinning: images become floating image pins preserving 100% original resolution; plain text automatically lays out as a crisp pure-white note card. Double-click any image pin to annotate and export at full source resolution.
 
 ### 3. 🎨 Enhanced Shared Vector Drawing Engine (All Modes)
@@ -62,7 +62,8 @@ Building on the original window-following overlay, all three desktop canvas mode
 - Double-click boards/pins to re-pin to desktop; locate and focus live target windows for window annotations or **convert offline window annotations into standalone whiteboards**; zero-popup offscreen high-res PNG copy/save directly from the library.
 - One-click **"Archive All Desktop Canvases"** in both the library toolbar and tray menu to free renderer memory without losing data, plus configurable auto-retention rules for archived items (default 30 days / 200 items, never touching active canvases or window annotations).
 
-### 5. ⌨️ Configurable Hotkeys & Packaged Windows `.exe`
+### 5. ⌨️ Theme Switching, Configurable Hotkeys & Packaged Windows `.exe`
+- **Live Theme Switching**: Defaults to a clean Snipaste-style flat light theme (`Simple`) with one-click live toggle to the original `Liquid Glass` theme from the tray menu.
 - Visual **"Shortcuts…"** settings window in the tray menu with conflict detection and one-click reset.
 - Packaged NSIS installer (`Setup.exe`) and single-file portable (`portable.exe`) builds, plus a GitHub Actions workflow for automated releases.
 
