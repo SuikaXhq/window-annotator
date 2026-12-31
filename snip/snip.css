@@ -63,7 +63,7 @@ html, body {
   color: #6bd39a; font-weight: 600;
 }
 
-/* 选区下方/上方悬浮操作栏 */
+/* 选区下方/上方悬浮操作栏（默认玻璃态，简洁风由下方 data-theme="simple" 覆盖） */
 #action-bar {
   position: fixed; z-index: 18;
   display: inline-flex; align-items: center; gap: 3px;
@@ -74,30 +74,103 @@ html, body {
   backdrop-filter: blur(12px);
 }
 .act-btn {
-  display: inline-flex; align-items: center; gap: 4px;
+  display: inline-flex; align-items: center; justify-content: center; gap: 4px;
   height: 28px; padding: 0 9px; border: none; border-radius: 6px;
   background: transparent; color: rgba(255, 255, 255, 0.9);
   font-size: 12px; font-family: inherit; cursor: pointer; white-space: nowrap;
-  transition: background 0.12s ease, transform 0.08s ease;
+  transition: background 0.12s ease, color 0.12s ease, transform 0.08s ease;
+}
+.act-btn.act-icon {
+  width: 28px; padding: 0;
 }
 .act-btn:hover { background: rgba(255, 255, 255, 0.14); }
 .act-btn:active { transform: scale(0.95); }
 .act-btn.act-pin {
-  background: rgba(30, 136, 255, 0.25);
+  background: rgba(30, 136, 255, 0.22);
   color: #bfe0ff;
 }
 .act-btn.act-pin:hover {
   background: rgba(30, 136, 255, 0.42);
   color: #fff;
 }
-.act-btn.act-cancel { padding: 0 6px; color: rgba(255, 255, 255, 0.72); }
-.act-btn.act-cancel:hover { background: rgba(229, 72, 77, 0.85); color: #fff; }
+.act-btn.act-cancel { color: rgba(255, 255, 255, 0.72); }
+.act-btn.act-cancel:hover { background: rgba(229, 72, 77, 0.88); color: #fff; }
+.act-btn.act-copy {
+  padding: 0 11px;
+  background: #16a34a;
+  color: #ffffff;
+  font-weight: 500;
+}
+.act-btn.act-copy:hover {
+  background: #15803d;
+  color: #ffffff;
+}
+.act-btn.act-copy:active {
+  background: #166534;
+}
 .act-btn .ic {
-  width: 14px; height: 14px; display: block; pointer-events: none;
+  width: 15px; height: 15px; display: block; pointer-events: none;
   fill: none; stroke: currentColor; stroke-width: 1.9;
   stroke-linecap: round; stroke-linejoin: round;
 }
 .act-sep {
   width: 1px; height: 16px; margin: 0 2px;
   background: rgba(255, 255, 255, 0.14);
+}
+
+/* ---------- 简洁风主题（Snipaste 经典浅白扁平操作栏） ---------- */
+body[data-theme="simple"] #size-badge {
+  border-radius: 3px;
+  background: rgba(24, 26, 30, 0.9);
+  border: 1px solid rgba(255, 255, 255, 0.16);
+  box-shadow: 0 2px 8px rgba(0, 0, 0, 0.28);
+}
+body[data-theme="simple"] #magnifier {
+  border-radius: 4px;
+  background: rgba(24, 26, 30, 0.95);
+  border: 1px solid rgba(255, 255, 255, 0.2);
+  box-shadow: 0 4px 14px rgba(0, 0, 0, 0.36);
+}
+body[data-theme="simple"] #action-bar {
+  padding: 3px 5px; gap: 3px;
+  border-radius: 5px;
+  background: #ffffff;
+  border: 1px solid #cfd4dd;
+  box-shadow: 0 3px 12px rgba(0, 0, 0, 0.22);
+  -webkit-backdrop-filter: none;
+  backdrop-filter: none;
+}
+body[data-theme="simple"] .act-btn {
+  border-radius: 4px;
+  color: #333842;
+}
+body[data-theme="simple"] .act-btn:hover {
+  background: #e8ecf2;
+  color: #111827;
+}
+body[data-theme="simple"] .act-btn.act-pin {
+  background: transparent;
+  color: #1677ff;
+}
+body[data-theme="simple"] .act-btn.act-pin:hover {
+  background: rgba(22, 119, 255, 0.12);
+  color: #0958d9;
+}
+body[data-theme="simple"] .act-btn.act-cancel {
+  color: #555c68;
+}
+body[data-theme="simple"] .act-btn.act-cancel:hover {
+  background: #e5484d;
+  color: #ffffff;
+}
+body[data-theme="simple"] .act-btn.act-copy {
+  background: #16a34a;
+  color: #ffffff;
+}
+body[data-theme="simple"] .act-btn.act-copy:hover {
+  background: #15803d;
+  color: #ffffff;
+}
+body[data-theme="simple"] .act-sep {
+  background: #e2e5ec;
 }
