@@ -19,6 +19,7 @@
 - **子项目状态、功能增删或路线调整** → 更新 [docs/ROADMAP.md](docs/ROADMAP.md)
 - **交互行为、几何公式、存储格式/目录布局、模块职责、IPC 通道及载荷、快捷键定义** → 更新对应 `docs/superpowers/specs/*.md`
 - **新增或变更的测试命令与验证项** → 同步反映在规格文档的测试章节
+- **发版打 Tag 前** → 在 [CHANGELOG.md](CHANGELOG.md) 顶部补充对应版本章节 `## [x.y.z] - YYYY-MM-DD`，CI 会自动提取作为 GitHub Release 正文
 
 ---
 
