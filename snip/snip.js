@@ -184,7 +184,7 @@ function updateBadgesAndBar() {
   const showBar = !lockedByOther && state === 'selected' && selection && (!op || (op.kind !== 'move' && op.kind !== 'resize'));
   if (showBar) {
     actionBar.hidden = false;
-    const bw = actionBar.offsetWidth || 236;
+    const bw = actionBar.offsetWidth || 184;
     const bh = actionBar.offsetHeight || 36;
     const pos = sg.placeActionBar(selection, { width: bw, height: bh }, displaySize, 8);
     actionBar.style.left = pos.x + 'px';
@@ -310,8 +310,13 @@ function resetToIdle() {
 
 // ---------- IPC 接收 ----------
 
+function applyTheme(theme) {
+  document.body.dataset.theme = theme === 'glass' ? 'glass' : 'simple';
+}
+
 ipcRenderer.on('snip-init', (_e, data) => {
   if (!data) return;
+  applyTheme(data.uiTheme);
   displayId = data.displayId;
   displaySize = {
     width: (data.displayBounds && data.displayBounds.width) || window.innerWidth,
@@ -364,6 +369,10 @@ ipcRenderer.on('snip-lock-state', (_e, payload) => {
   }
   updateCursor();
   render();
+});
+
+ipcRenderer.on('ui-theme-updated', (_e, payload) => {
+  if (payload && payload.theme) applyTheme(payload.theme);
 });
 
 // ---------- 鼠标交互 ----------
@@ -588,6 +597,7 @@ window.__snipDebug = () => ({
   selection,
   colorMode,
   curColorText,
+  uiTheme: document.body.dataset.theme || '',
   magnifierVisible: !magEl.hidden,
   actionBarVisible: !actionBar.hidden,
 });

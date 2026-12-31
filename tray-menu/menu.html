@@ -62,6 +62,24 @@
     .row.info { color: rgba(255,255,255,.5); }
     .sep { background: rgba(255,255,255,.1); }
   }
+
+  /* 简洁风主题（Snipaste 经典浅白扁平菜单：去噪声磨砂与渐变，保持零外边距与零外伸阴影） */
+  body[data-theme="simple"] .menu {
+    background: #ffffff;
+    border: 1px solid #d4d7de;
+    border-radius: 6px;
+    padding: 4px;
+    box-shadow: none;
+    color: #1f2329;
+  }
+  body[data-theme="simple"] .menu::before { display: none; }
+  body[data-theme="simple"] .row { border-radius: 4px; }
+  body[data-theme="simple"] .row[data-action]:hover { background: #eef2f6; color: #111827; }
+  body[data-theme="simple"] .row.quit:hover { background: #e5484d; color: #ffffff; }
+  body[data-theme="simple"] .row .ck { color: #16a34a; }
+  body[data-theme="simple"] .row .sc { color: #6b7280; }
+  body[data-theme="simple"] .row.info { color: #6b7280; }
+  body[data-theme="simple"] .sep { background: #e5e7eb; }
 </style>
 </head>
 <body>
@@ -77,6 +95,7 @@
     <div class="row" id="row-clear-ct" data-action="clear-click-through" hidden><span class="ck"></span><span class="tx" id="tx-clear-ct">解除所有画布穿透</span></div>
     <div class="row" id="row-archive-all" data-action="archive-all-boards" hidden><span class="ck"></span><span class="tx" id="tx-archive-all">收起全部桌面画布</span></div>
     <div class="row" data-action="open-hotkeys"><span class="ck"></span><span class="tx">快捷键设置…</span></div>
+    <div class="row" id="row-theme" data-action="toggle-ui-theme"><span class="ck"></span><span class="tx">界面主题</span><span class="sc" id="sc-theme">简洁风</span></div>
     <div class="row" id="row-autostart" data-action="autostart"><span class="ck">✓</span><span class="tx">开机自动启动</span></div>
     <div class="row" id="row-follow" data-action="follow"><span class="ck">✓</span><span class="tx">跟随页面滚动</span></div>
     <div class="sep"></div>
@@ -104,6 +123,10 @@
   function setOn(id, on) { document.getElementById(id).classList.toggle('on', !!on); }
 
   ipcRenderer.on('menu-state', (e, s) => {
+    const theme = s.uiTheme === 'glass' ? 'glass' : 'simple';
+    document.body.dataset.theme = theme;
+    const scTheme = document.getElementById('sc-theme');
+    if (scTheme) scTheme.textContent = theme === 'glass' ? '液态玻璃' : '简洁风';
     document.getElementById('sc-region-shot').textContent = s.regionShotKey || '—';
     document.getElementById('sc-paste-pin').textContent = s.pastePinKey || '—';
     document.getElementById('sc-new-board').textContent = s.newBoardKey || '—';

@@ -22,6 +22,7 @@ const { createCanvasStore } = require('./src/canvas-store');
 const { createHotkeys, formatAccelerator } = require('./src/hotkeys');
 const { createPinManager } = require('./src/pin-manager');
 const { createSnipManager } = require('./src/snip-manager');
+const { createScreenCapture } = require('./src/screen-capture');
 const { createHistoryManager } = require('./src/history-manager');
 const updates = require('./src/updates');
 const updateFetch = require('./src/update-fetch')(net);
@@ -85,6 +86,23 @@ function getEraserMode() {
   return settings.get('eraserMode', 'object') === 'precision' ? 'precision' : 'object';
 }
 
+function normalizeUiTheme(v) {
+  return v === 'glass' ? 'glass' : 'simple';
+}
+
+function getUiTheme() {
+  return normalizeUiTheme(settings.get('uiTheme', 'simple'));
+}
+
+function setUiTheme(nextTheme) {
+  const theme = normalizeUiTheme(nextTheme);
+  settings.set('uiTheme', theme);
+  broadcastToCanvases('ui-theme-updated', { theme });
+  if (snipManager && typeof snipManager.setTheme === 'function') snipManager.setTheme(theme);
+  refreshTrayState();
+  return theme;
+}
+
 function broadcastToCanvases(channel, payload) {
   for (const o of overlays.values()) {
     if (o.win && !o.win.isDestroyed()) {
@@ -110,6 +128,7 @@ function checkTitle(o) {
     itemAssets: canvasStore.loadItemAssets(loaded),
     drawStyle: getDrawStyle(),
     eraserMode: getEraserMode(),
+    uiTheme: getUiTheme(),
     appName: info.exe.replace(/\.exe$/i, ''),
     annotateKey: fmtKey(trayKeys.annotateKey),
   });
@@ -161,6 +180,7 @@ function createOverlay(targetHwnd, info) {
       itemAssets: canvasStore.loadItemAssets(loaded),
       drawStyle: getDrawStyle(),
       eraserMode: getEraserMode(),
+      uiTheme: getUiTheme(),
       appName: info.exe.replace(/\.exe$/i, ''),
       annotateKey: fmtKey(trayKeys.annotateKey),
     });
@@ -669,23 +689,12 @@ async function pickShotsDir() {
   try { showShotNotice('✅ 截图保存位置已更新', res.filePaths[0] + '\n点击打开文件夹', res.filePaths[0]); } catch { /* 通知被关也没关系 */ }
 }
 // 抓浮层本地 DIP 区域 region={x,y,w,h} 那块的屏幕像素(合成后,含已画标注=所见即所得)。
-// 整窗截图 / 框选区域截图 / 放大镜 共用同一套抓屏+裁剪(几何走 shot-geom,已单测)。
+// 整窗截图 / 框选区域截图 / 放大镜 共用同一套双引擎抓屏(Windows 正式态优先原生 GDI，失败回退 desktopCapturer)。
 async function captureRegion(o, region, thumbScale) {
   const b = o.win.getBounds();
   const disp = screen.getDisplayMatching(b);
-  const sf = disp.scaleFactor || 1;
-  // 抓屏分辨率倍率:抓全屏 thumbnail 是这里最慢的一步,分辨率越高越慢。截图用 sf(要清晰要存盘);
-  // 放大镜传 1(逻辑分辨率就够——它本来就放大、略糊无妨,却能省下高分屏 ×sf 的大半抓屏时间)。
-  const scale = thumbScale || sf;
-  const sources = await desktopCapturer.getSources({
-    types: ['screen'],
-    thumbnailSize: { width: Math.round(disp.size.width * scale), height: Math.round(disp.size.height * scale) },
-  });
-  const src = sources.find((s) => String(s.display_id) === String(disp.id)) || sources[0];
-  if (!src || src.thumbnail.isEmpty()) throw new Error('拿不到屏幕画面(可能被系统禁止截屏)');
   const screenRect = { x: b.x + region.x, y: b.y + region.y, width: region.w, height: region.h };
-  const crop = shotGeom.cropRect(screenRect, disp.bounds, disp.size, src.thumbnail.getSize());
-  return src.thumbnail.crop(crop);
+  return screenCapture.captureRegionRect(disp, screenRect, thumbScale);
 }
 // 复制到剪贴板 + 存一张带时间戳的 PNG,返回文件路径。整窗截图 / 框选区域截图共用。
 function saveShotImage(shot) {
@@ -829,6 +838,19 @@ const pinManager = createPinManager({
   isGlobalHidden: () => annotationsHidden,
   getDrawStyle,
   getEraserMode,
+  getUiTheme,
+});
+
+// 双引擎屏幕抓取器：Windows 正式运行态优先走原生 Win32 GDI BitBlt 彻底规避 DXGI Duplication failed；
+// 测试态（WA_TEST=1）保持 desktopCapturer 优先以兼容既有单测/E2E 确定性画面注入，任一引擎异常均自动回退。
+const isTestEnv = !!(process && process.env && process.env.WA_TEST === '1');
+const screenCapture = createScreenCapture({
+  win32,
+  desktopCapturer,
+  nativeImage,
+  screen,
+  shotGeom,
+  preferGdi: !!(process && process.platform === 'win32' && !isTestEnv),
 });
 
 // 收集区域截图窗口吸附过滤句柄：排除预热常驻托盘菜单窗与窗口标注浮层，放行可见非穿透白板/贴图
@@ -851,6 +873,7 @@ const snipManager = createSnipManager({
   BrowserWindow,
   screen,
   desktopCapturer,
+  screenCapture,
   clipboard,
   win32,
   shotGeom,
@@ -861,6 +884,7 @@ const snipManager = createSnipManager({
   notifySavedShot,
   notify,
   getWindowFilterHwnds,
+  getUiTheme,
 });
 
 // 收集枚举桌面顶层窗时需排除的本应用自建窗句柄（不按 pid 一刀切，确保同进程 E2E 测试窗可被探测）
@@ -1014,6 +1038,8 @@ function buildTrayMenu() {
   }
   tpl.push(
     { label: '快捷键设置…', click: () => openHotkeysWindow() },
+    { label: `界面主题：${getUiTheme() === 'glass' ? '液态玻璃（切换简洁风）' : '简洁风（切换液态玻璃）'}`,
+      click: () => setUiTheme(getUiTheme() === 'glass' ? 'simple' : 'glass') },
     { label: '开机自动启动', type: 'checkbox', checked: isAutoStart(),
       click: (mi) => { setAutoStart(mi.checked); } },
     { label: '跟随页面滚动', type: 'checkbox', checked: scrollFollow,
@@ -1038,6 +1064,7 @@ function buildTrayMenu() {
 function trayMenuState() {
   return {
     autostart: isAutoStart(), follow: scrollFollow, hidden: annotationsHidden,
+    uiTheme: getUiTheme(),
     visibilityKey: fmtKey(trayKeys.visibilityKey), version: APP_VERSION, updateLabel: updateLabel(),
     updateDetail: updateResult && updateResult.status === 'error' ? updateResult.error : '',
     annotateKey: fmtKey(trayKeys.annotateKey), newBoardKey: fmtKey(trayKeys.newBoardKey),
@@ -1120,7 +1147,7 @@ ipcMain.on('menu-size', (e, size) => {
 });
 
 ipcMain.on('tray-action', (e, action) => {
-  if (action !== 'check-updates' && menuWin && !menuWin.isDestroyed() && e.sender === menuWin.webContents) {
+  if (action !== 'check-updates' && action !== 'toggle-ui-theme' && menuWin && !menuWin.isDestroyed() && e.sender === menuWin.webContents) {
     if (menuPresenter) menuPresenter.closeRequested();
     if (menuSurface) menuSurface.close();
   }
@@ -1149,6 +1176,7 @@ ipcMain.on('tray-action', (e, action) => {
   }
   else if (action === 'clear-click-through') pinManager.clearAllClickThrough();
   else if (action === 'open-hotkeys') openHotkeysWindow();
+  else if (action === 'toggle-ui-theme') setUiTheme(getUiTheme() === 'glass' ? 'simple' : 'glass');
   else if (action === 'visibility') toggleVisibility();
   else if (action === 'check-updates') checkUpdates(true);
   else if (action === 'open-release') openRelease();
@@ -1265,4 +1293,5 @@ app.on('window-all-closed', () => {}); // 没有覆盖层时也保持后台驻�
 module.exports = {
   createOverlay, setDrawMode, toggleAnnotate, overlays, checkTitle, shotsDir, toggleVisibility, trayMenuState,
   pinManager, snipManager, historyManager, canvasStore, hotkeys, openHotkeysWindow,
+  getUiTheme, setUiTheme, screenCapture,
 };

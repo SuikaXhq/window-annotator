@@ -37,6 +37,7 @@ function createPinManager({
   isGlobalHidden,
   getDrawStyle,
   getEraserMode,
+  getUiTheme,
 } = {}) {
   const boards = new Map(); // id -> boardState
   const pendingFlushes = new Map(); // requestId -> { resolve, timer }
@@ -262,6 +263,7 @@ function createPinManager({
       b.ready = true;
       const drawStyle = typeof getDrawStyle === 'function' ? getDrawStyle() : 'clean';
       const eraserMode = typeof getEraserMode === 'function' ? getEraserMode() : 'object';
+      const uiTheme = typeof getUiTheme === 'function' ? getUiTheme() : 'simple';
       const itemAssets = typeof canvasStore.loadItemAssets === 'function' ? canvasStore.loadItemAssets(b.items) : {};
       win.webContents.send('init', {
         surfaceKind: b.kind,
@@ -270,6 +272,7 @@ function createPinManager({
         itemAssets,
         drawStyle,
         eraserMode,
+        uiTheme,
         canvasSize: b.canvasSize,
         zoom: b.zoom,
         opacity: b.opacity,
