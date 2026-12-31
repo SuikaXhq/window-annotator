@@ -891,8 +891,10 @@ function createPinManager({
     const isImg = b.kind === 'image';
     const menu = Menu.buildFromTemplate([
       { label: '进入涂鸦', click: () => setMode(b, 'draw') },
-      { label: '复制图片到剪贴板', click: () => b.win.webContents.send('board-request-export', { mode: 'copy' }) },
-      { label: '保存图片到文件夹', click: () => b.win.webContents.send('board-request-export', { mode: 'save' }) },
+      { type: 'separator' },
+      { label: '复制图片到剪贴板', accelerator: 'Ctrl+C', click: () => b.win.webContents.send('board-request-export', { mode: 'copy' }) },
+      { label: '保存图片到文件夹', accelerator: 'Ctrl+S', click: () => b.win.webContents.send('board-request-export', { mode: 'save' }) },
+      { type: 'separator' },
       {
         label: isImg ? '还原 100% 原始尺寸' : '还原 100% 缩放',
         enabled: Math.abs(b.zoom - 1) > 0.001,
