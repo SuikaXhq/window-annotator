@@ -41,7 +41,9 @@ jobs:
           if ($failed -ne 0) { exit $failed }
 
       - name: 打包 Windows NSIS 安装包与绿色便携版
-        run: npm run dist:win
+        # Electron 43 不再自带 postinstall 自动拉取 node_modules/electron/dist，
+        # CI 直接由 electron-builder 下载官方 zip，并显式关闭隐式 publish（交由下方 action-gh-release 发布）。
+        run: npx electron-builder --win nsis portable --publish never
 
       - name: 生成 SHA256 校验清单
         shell: pwsh
