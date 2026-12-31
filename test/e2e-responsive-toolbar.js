@@ -11,8 +11,9 @@ const check = (name, ok, detail = '') => {
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 async function inspectAt(w, width) {
+  w.setMinimumSize(1, 1);
   w.setContentSize(width, 420);
-  await sleep(120);
+  await sleep(160);
   return w.webContents.executeJavaScript(`(() => {
     const toolbar = document.getElementById('toolbar');
     const sub = document.getElementById('sub-toolbar');
@@ -36,6 +37,14 @@ async function inspectAt(w, width) {
       colorsInSubbar: !!sub && !!sub.querySelector('#colors'),
       coreVisible: ['pen','arrow','rect','hl','note','eraser'].every((tool) => visible(document.querySelector('[data-tool="' + tool + '"]'))),
       doneVisible: visible(document.getElementById('done')),
+      doneSingleLine: (() => {
+        const d = document.getElementById('done');
+        if (!d || !d.firstChild) return false;
+        const r = document.createRange();
+        r.selectNodeContents(d.firstChild);
+        return r.getClientRects().length === 1 && d.getBoundingClientRect().height <= 30;
+      })(),
+      subHeight: Math.round(subRect.height || 0),
       undoVisible: visible(document.getElementById('undo')),
     };
   })()`);
@@ -51,21 +60,27 @@ app.whenReady().then(async () => {
   await sleep(750);
 
   const wide = await inspectAt(w, 900);
-  check('900px keeps the full toolbar', wide.tier === 'wide' && wide.appNameVisible && !wide.moreVisible, JSON.stringify(wide));
+  check('900px keeps the full toolbar', wide.tier === 'wide' && wide.appNameVisible && !wide.moreVisible && wide.doneSingleLine, JSON.stringify(wide));
   check('900px toolbar stays inside the target window', wide.fits, JSON.stringify(wide));
 
   const medium = await inspectAt(w, 600);
   check('600px enters medium compaction and hides the app name', medium.tier === 'medium' && !medium.appNameVisible, JSON.stringify(medium));
   check('600px toolbar stays inside the target window', medium.fits, JSON.stringify(medium));
+  check('600px done button stays single-line horizontal', medium.doneSingleLine, JSON.stringify(medium));
+
+  const boardDefault = await inspectAt(w, 560);
+  check('560px default whiteboard keeps done horizontal and pen subbar single-row',
+    boardDefault.fits && boardDefault.doneSingleLine && boardDefault.subFits && boardDefault.subHeight <= 42,
+    JSON.stringify(boardDefault));
 
   const narrow = await inspectAt(w, 420);
   check('420px moves secondary controls into More and keeps colors in on-demand subbar', narrow.tier === 'narrow' && narrow.moreVisible && narrow.panelExists && narrow.advancedInPanel && narrow.colorsInSubbar && narrow.subFits, JSON.stringify(narrow));
-  check('420px keeps core drawing, undo and done visible', narrow.coreVisible && narrow.undoVisible && narrow.doneVisible, JSON.stringify(narrow));
+  check('420px keeps core drawing, undo and done visible', narrow.coreVisible && narrow.undoVisible && narrow.doneVisible && narrow.doneSingleLine, JSON.stringify(narrow));
   check('420px toolbar stays inside the target window', narrow.fits, JSON.stringify(narrow));
 
   const tiny = await inspectAt(w, 320);
   check('320px enters tiny compaction', tiny.tier === 'tiny' && tiny.subFits, JSON.stringify(tiny));
-  check('320px keeps core drawing, undo and done visible', tiny.coreVisible && tiny.undoVisible && tiny.doneVisible, JSON.stringify(tiny));
+  check('320px keeps core drawing, undo and done visible', tiny.coreVisible && tiny.undoVisible && tiny.doneVisible && tiny.doneSingleLine, JSON.stringify(tiny));
   check('320px toolbar stays inside the target window', tiny.fits, JSON.stringify(tiny));
 
   // 验证窄窗下副栏折行时，每一行最左侧可见分区均无多余分隔竖线 (.has-sep)
