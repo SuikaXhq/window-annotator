@@ -9,7 +9,7 @@
 Annotate live on any window, pop up a floating whiteboard anytime, capture & pin screenshots or clipboard content on top of your desktop, and effortlessly find or export any past canvas later.
 
 ![Platform](https://img.shields.io/badge/Platform-Windows%2010%2F11-0e8fd8)
-![Version](https://img.shields.io/badge/Version-v2.0.0-e5484d)
+![Version](https://img.shields.io/badge/Version-v2.0.1-e5484d)
 ![Tech](https://img.shields.io/badge/Electron-koffi_FFI-2f9e63)
 ![License](https://img.shields.io/badge/License-MIT-ee9d2b)
 
@@ -80,11 +80,11 @@ All signature features from [yunmin311/window-annotator](https://github.com/yunm
 
 ## 📦 Install
 
-### Option 1: Download `.exe` (Recommended, v2.0.0)
+### Option 1: Download `.exe` (Recommended, v2.0.1)
 
 Download from [GitHub Releases](https://github.com/SuikaXhq/window-annotator/releases):
-- **`Window-Annotator-Setup-2.0.0.exe` (Installer, recommended)**: custom install path, Start Menu/Desktop shortcuts, reliable start-on-login; stores user data in `%APPDATA%\window-annotator\data` so upgrades never lose history.
-- **`Window-Annotator-2.0.0-portable.exe` (Portable)**: single executable, no installation required; stores data in `./data/` alongside the `.exe` (falling back to `%APPDATA%` if read-only).
+- **`Window-Annotator-Setup-2.0.1.exe` (Installer, recommended)**: custom install path, Start Menu/Desktop shortcuts, reliable start-on-login; stores user data in `%APPDATA%\window-annotator\data` so upgrades never lose history.
+- **`Window-Annotator-2.0.1-portable.exe` (Portable)**: single executable, no installation required; stores data in `./data/` alongside the `.exe` (falling back to `%APPDATA%` if read-only).
 
 ### Option 2: Run or Build from Source
 
